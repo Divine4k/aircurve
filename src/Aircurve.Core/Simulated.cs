@@ -115,13 +115,6 @@ public sealed class SimulatedLighting : ILighting
         Effects.Add((deviceIndex, rule.Mode));
         return true;
     }
-    /// <summary>Device indexes that pretend to take a long time per frame, like a slow USB hub.</summary>
-    public HashSet<int> SlowDevices { get; } = new();
-    public void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds)
-    {
-        if (SlowDevices.Contains(deviceIndex)) Thread.Sleep(25);
-        Colors[deviceIndex] = leds[0];
-        Frames++;
-    }
+    public void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds) { Colors[deviceIndex] = leds[0]; Frames++; }
     public void Dispose() { }
 }

@@ -753,8 +753,10 @@ function paintPreviews() {
 function lightInfo(index) {
   const l = state?.lights.find((x) => x.index === index);
   if (!l) return "";
-  if (l.onDevice) return `This part takes ${l.sendMs} ms per color update, too slow to animate from Aircurve, so it plays the effect itself. It is smooth but can drift from other parts.`;
-  if (MOVING.has(l.mode)) return `In step with the other parts (${l.sendMs} ms per update).`;
+  if (l.onDevice) return "The fan hub plays this effect itself, which is what makes it smooth. It keeps its own time, so it can drift from other parts.";
+  if (MOVING.has(l.mode)) return /lian li/i.test(l.device)
+    ? "The hub has no working version of this effect, so Aircurve sends it color by color. On these fans that looks steppy."
+    : "Drawn by Aircurve, in step with the other parts it draws.";
   return "";
 }
 

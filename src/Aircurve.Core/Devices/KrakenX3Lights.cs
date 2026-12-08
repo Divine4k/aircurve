@@ -140,6 +140,8 @@ public sealed class KrakenX3Lights(IHidBus bus, Func<bool> enabled, Action<strin
         public string Type => "Cooler";
         public int LedCount => 9;
         public void SetColor(Rgb color) => owner.Set(color);
-        public bool TrySetEffect(LightRule rule) => owner.SetEffect(rule);
+        // The cooler takes colors quickly, so Aircurve draws its effects. That keeps it in step with the
+        // graphics card and memory; its own effects (SetEffect) ran on a clock nothing else shared.
+        public bool TrySetEffect(LightRule rule) => false;
     }
 }

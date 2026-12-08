@@ -337,37 +337,20 @@ public class OnDeviceEffectTests
     private static readonly DateTimeOffset T = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void A_fast_part_is_always_drawn_from_here_even_if_it_has_its_own_effects()
+    public void A_part_with_the_effect_built_in_plays_it_itself_and_is_told_twice()
     {
         var light = new SimulatedLighting();
         light.NativeDevices.Add(0);
         var cfg = new AircurveConfig { Lighting = { new LightRule { Device = "port", Mode = LightMode.Breathing } } };
         var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
         e.Tick(T);
-        for (var ms = 50; ms <= 1000; ms += 50) e.TickLights(T.AddMilliseconds(ms));
-        Assert.Empty(light.Effects);
-        Assert.False(e.Lights[0].OnDevice);
-        Assert.True(e.LightsAnimated);
-    }
-
-    [Fact]
-    public void A_part_too_slow_for_frames_plays_the_effect_itself_and_is_told_twice()
-    {
-        var light = new SimulatedLighting();
-        light.NativeDevices.Add(0);
-        light.SlowDevices.Add(0);
-        var cfg = new AircurveConfig { Lighting = { new LightRule { Device = "port", Mode = LightMode.Breathing } } };
-        var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
-        e.Tick(T);
-        // Three slow frames show it can't keep up; then the effect is handed to the part.
-        for (var ms = 50; ms <= 300; ms += 50) e.TickLights(T.AddMilliseconds(ms));
         Assert.Equal([(0, LightMode.Breathing)], light.Effects);
         Assert.True(e.Lights[0].OnDevice);
         Assert.False(e.Lights[1].OnDevice);
 
         // Sent once more shortly after, in case the part missed it, and then left alone.
         light.Colors.Clear();
-        for (var ms = 350; ms <= 3000; ms += 50) e.TickLights(T.AddMilliseconds(ms));
+        for (var ms = 50; ms <= 3000; ms += 50) e.TickLights(T.AddMilliseconds(ms));
         Assert.Equal(2, light.Effects.Count);
         Assert.False(light.Colors.ContainsKey(0));      // no frames for the device running it itself
         Assert.True(light.Colors.ContainsKey(1));       // the others still get frames

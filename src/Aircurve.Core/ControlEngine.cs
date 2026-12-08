@@ -40,10 +40,6 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     // Effects a device is running by itself, by device index, with the settings they were started with.
     private readonly Dictionary<int, (string Key, bool OnDevice, DateTimeOffset? RepeatAt)> _effects = new();
     private readonly Dictionary<int, int> _sendMs = new();
-    // Parts that take too long per frame to animate from here; they play moving effects themselves when they can.
-    private readonly Dictionary<int, int> _slowFrames = new();
-    private readonly HashSet<int> _slowDevices = new();
-    private const double SlowFrameMs = 18;
     private static readonly TimeSpan RepeatEffectAfter = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan RepeatStillFrameEvery = TimeSpan.FromSeconds(5);
     private DateTimeOffset _effectsSentAt = DateTimeOffset.MinValue;
@@ -292,7 +288,6 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
             {
                 _effects.Clear();
                 _effectsSentAt = now;
-                if (_lightingFailed || !lighting.Connected) { _slowDevices.Clear(); _slowFrames.Clear(); }
             }
             _lightingFailed = false;
             lighting.TryConnect();
@@ -339,11 +334,10 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
                 LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame);
 
-                // One rule for every part: Aircurve draws each frame from one clock, so parts stay in step
-                // and a lost packet is repaired by the next frame. Only a part that proved too slow for
-                // that plays a moving effect itself, when it has a matching one.
+                // A part that has the effect built in plays it itself: real hardware showed that is the only
+                // way the fan hub looks smooth. Every other part is drawn from here, frame by frame, on one clock.
                 var onDevice = false;
-                if (moving && _slowDevices.Contains(dev.Index))
+                if (moving)
                 {
                     var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
                     var known = _effects.TryGetValue(dev.Index, out var running) && running.Key == key;
@@ -386,10 +380,6 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                             lighting.SetLeds(dev.Index, frame);
                             var took = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                             _sendMs[dev.Index] = (int)Math.Round(took);
-                            // Three slow frames in a row, not one hiccup, mark a part as too slow to animate from here.
-                            var slow = took > SlowFrameMs ? _slowFrames.GetValueOrDefault(dev.Index) + 1 : 0;
-                            _slowFrames[dev.Index] = slow;
-                            if (slow >= 3) _slowDevices.Add(dev.Index);
                             _lastFrames[dev.Index] = (frame, now);
                         }
                         catch (Exception e)
