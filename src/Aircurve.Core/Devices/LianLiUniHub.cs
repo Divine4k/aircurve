@@ -37,6 +37,11 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     public const float ReleasePercent = 70;
     private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FanCountEvery = TimeSpan.FromSeconds(2);
+    /// <summary>How often fan speeds are read. Tests set this to zero.</summary>
+    public TimeSpan RpmEvery { get; set; } = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SlowRpmEvery = TimeSpan.FromSeconds(10);
+    /// <summary>How long the last fan speed read took.</summary>
+    public int RpmReadMs { get; private set; }
 
     private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
     // Fan speeds and lighting frames come from different threads and share one USB device.
@@ -165,6 +170,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     private void ReadRpm()
     {
         if (DateTimeOffset.UtcNow < _rpmRetryAt) return;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             // One input report holds all four speeds: two bytes each, high byte first.
@@ -176,6 +182,10 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             }
             if (_rpmFailures > 0) Status = $"Connected: {_model.Name}.";
             _rpmFailures = 0;
+            // Asking for the speeds keeps the hub busy, and lighting has to wait meanwhile. Fan speed
+            // changes slowly, so it is asked for every couple of seconds, and rarely on a hub that is slow to answer.
+            RpmReadMs = (int)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            _rpmRetryAt = DateTimeOffset.UtcNow + (RpmReadMs > 40 ? SlowRpmEvery : RpmEvery);
         }
         catch (Exception e)
         {
@@ -353,9 +363,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     {
         LightMode.Breathing => 0x02,
         LightMode.Spectrum => 0x04,   // every LED the same color, cycling
-        LightMode.Rainbow => 0x05,
         LightMode.Gradient => 0x23,   // the hub's "color cycle" with up to three colors
-        LightMode.Comet => 0x24,      // the hub's "meteor"
+        // The hub's own rainbow and meteor did not behave on a real SL V2 hub (no movement, mismatched
+        // fans), so those two are drawn by Aircurve and sent as colors instead.
         _ => 0,
     };
 

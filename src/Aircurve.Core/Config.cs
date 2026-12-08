@@ -22,6 +22,11 @@ public sealed class AircurveConfig
     public Dictionary<string, Profile> Profiles { get; set; } = new();
     public string DefaultProfile { get; set; } = "";
     public bool LightingEnabled { get; set; } = true;
+    /// <summary>
+    /// True: Aircurve draws every moving effect itself on one clock, so all parts stay in step.
+    /// False: parts that can animate an effect on their own chip do so, which is smoother but not in step.
+    /// </summary>
+    public bool LightingInSync { get; set; }
     public DeviceSettings Devices { get; set; } = new();
     public UpdateSettings Updates { get; set; } = new();
 }

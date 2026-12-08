@@ -335,10 +335,10 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var onDevice = false;
                 if (moving)
                 {
-                    var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
+                    var key = $"{cfg.LightingInSync}|{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
                     if (!_effects.TryGetValue(dev.Index, out var running) || running.Key != key)
                     {
-                        try { running = (key, lighting.TrySetEffect(dev.Index, rule)); }
+                        try { running = (key, !cfg.LightingInSync && lighting.TrySetEffect(dev.Index, rule)); }
                         catch (Exception e)
                         {
                             _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");

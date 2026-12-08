@@ -359,6 +359,14 @@ public class OnDeviceEffectTests
         e.Tick(t.AddSeconds(3));
         Assert.True(light.Colors.ContainsKey(0));
         Assert.False(e.LightsAnimated);
+
+        // "In sync" turns the device's own effects off: every part gets frames from the one clock.
+        cfg.Lighting[0].Mode = LightMode.Rainbow;
+        cfg.LightingInSync = true;
+        e.Tick(t.AddSeconds(4));
+        Assert.Equal(2, light.Effects.Count);
+        Assert.False(e.Lights[0].OnDevice);
+        Assert.True(e.LightsAnimated);
     }
 }
 

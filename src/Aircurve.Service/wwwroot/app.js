@@ -769,7 +769,15 @@ function renderLighting() {
   const all = h("div", { class: "card" },
     h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below.")),
     everything ? effectEditor(everything)
-      : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"));
+      : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"),
+    h("div", { class: "head", style: "margin-top:14px;align-items:center" },
+      h("div", { style: "min-width:0" }, h("strong", {}, "Moving effects"),
+        h("div", { class: "hint", style: "margin:2px 0 0" }, draft.lightingInSync
+          ? "Aircurve draws every part from one clock, so fans, cooler, graphics card and memory move together. How smooth it is depends on how fast each part accepts colors."
+          : "Each part runs the effect itself where it can. Smoothest, but parts keep their own time and drift apart.")),
+      h("div", { class: "seg", style: "margin-left:auto" },
+        h("button", { class: draft.lightingInSync ? "" : "on", onclick: () => { draft.lightingInSync = false; changed(); render(); } }, "Smoothest"),
+        h("button", { class: draft.lightingInSync ? "on" : "", onclick: () => { draft.lightingInSync = true; changed(); render(); } }, "In sync"))));
 
   const cards = hardware.lights.map((d) => {
     const own = ownRule(d);
