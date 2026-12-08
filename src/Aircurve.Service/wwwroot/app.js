@@ -133,12 +133,17 @@ function renderUpdatePanel() {
   ].filter(Boolean));
 }
 
+// The screen reads as often as the service does, so a faster setting really looks faster.
+const pollEvery = () => Math.max(250, Math.min(10000, saved?.pollIntervalMs ?? 1000));
+const trendLength = () => Math.round(120000 / pollEvery());   // two minutes of history
+async function pollLoop() { await poll(); setTimeout(pollLoop, pollEvery()); }
+
 async function poll() {
   try {
     state = await api.get("state");
     for (const [k, v] of Object.entries(state.mixes)) {
       (trend[k] ||= []).push(v);
-      if (trend[k].length > 120) trend[k].shift();
+      if (trend[k].length > trendLength()) trend[k].shift();
     }
     renderHeader();
     renderAlerts();
@@ -184,39 +189,104 @@ function spark(values) {
     h("polyline", { points: pts, fill: "none", stroke: heat(values[values.length - 1]), "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
 }
 
+let ovKey = "";
 function renderOverview() {
   if (!state) return;
-  const readouts = h("div", { class: "readouts" }, Object.entries(state.mixes).map(([name, v]) =>
-    h("div", { class: "readout" },
-      h("span", { class: "heat", style: `background:${heat(v)}` }),
-      h("div", { class: "label" }, name),
-      h("div", { class: "value" }, fmt(v), h("small", {}, "°C")),
-      spark(trend[name] || []))));
+  const key = JSON.stringify([Object.keys(state.mixes), state.fans.map((f) => [f.name, f.manual, f.calibrating]),
+    state.lights.map((l) => l.device), state.lightingConnected, saved?.lightingEnabled]);
+  if (key !== ovKey || !$("ov")) { buildOverview(); ovKey = key; }
+  updateOverview();
+}
 
-  const fans = state.fans.length
-    ? h("div", { class: "strips" }, state.fans.map((f) =>
-      h("div", { class: "strip" + (f.problem ? " problem" : "") },
-        h("div", {}, h("div", { class: "name", title: f.name }, f.name),
-          h("div", { class: "sub" }, f.calibrating ? "Calibrating…" : f.problem ?? `${f.curve} · ${fmt(f.temperature)}°C`)),
-        h("div", { class: "bar" }, h("i", { style: `width:${Math.max(0, Math.min(100, f.applied))}%` })),
-        h("div", { class: "pct" }, fmt(f.applied), "%"),
-        h("div", { class: "rpm" }, f.rpm === null ? "" : `${fmt(f.rpm)} rpm`))))
-    : h("div", { class: "empty" }, "No fans configured. Add them on the Fans tab.");
+// Built once and then updated in place, so a slider keeps its grip while numbers change under it.
+function buildOverview() {
+  const temps = Object.keys(state.mixes).map((name) =>
+    h("div", { class: "tile", "data-mix": name },
+      h("div", { class: "label" }, name),
+      h("div", { class: "value num" }, h("span", { "data-v": "" }), h("small", {}, "°C")),
+      h("div", { "data-spark": "" })));
+
+  const fans = state.fans.map((f) => {
+    const cfg = saved?.fans.find((x) => x.name === f.name);
+    const mode = (label, manual) => h("button", { class: f.manual === manual ? "on" : "", disabled: f.calibrating,
+      title: manual ? "Hold a fixed speed you choose" : "Follow the curve", onclick: () => {
+        if (f.manual !== manual) setManual(f.name, manual, manual ? Math.round(liveFan(f.name)?.applied ?? cfg?.manualPercent ?? 50) : cfg?.manualPercent ?? 50);
+      } }, label);
+    return h("div", { class: "fan", "data-fan": f.name },
+      h("div", { class: "fan-head" },
+        h("div", { class: "name", title: f.name }, f.name),
+        h("div", { class: "seg" }, mode("Auto", false), mode("Manual", true))),
+      h("div", { class: "fan-read" },
+        h("span", { class: "big num" }, h("span", { "data-pct": "" }), h("small", {}, "%")),
+        h("span", { class: "rpm num", "data-rpm": "" })),
+      f.manual
+        ? h("input", { type: "range", min: 0, max: 100, step: 1, value: cfg?.manualPercent ?? f.applied, "aria-label": `${f.name} speed`,
+          oninput: (e) => slideManual(f.name, +e.target.value) })
+        : h("div", { class: "bar" }, h("i", { "data-bar": "" })),
+      h("div", { class: "sub", "data-sub": "" }));
+  });
 
   const lights = !state.lightingConnected
-    ? h("div", { class: "empty" }, saved?.lightingEnabled === false ? "Lighting is turned off in Settings." : "No lighting devices found yet. Close L-Connect and NZXT CAM if they are open.")
+    ? h("div", { class: "hint", style: "margin:0" }, saved?.lightingEnabled === false ? "Lighting is turned off in Settings." : "No lighting devices found yet. Close L-Connect and NZXT CAM if they are open.")
     : state.lights.length
-      ? h("div", { class: "lights" }, state.lights.map((l) =>
-        h("div", { class: "light" },
-          h("span", { class: "dot", style: `background:${l.color};box-shadow:0 0 14px ${l.color}` }),
-          h("div", { class: "meta" }, h("div", { title: l.device }, l.device), h("div", { class: "hint", style: "margin:0" }, l.mode, " · ", h("span", { class: "num" }, l.color))))))
-      : h("div", { class: "empty" }, "No lighting rule matches any device.");
+      ? h("div", { class: "chips" }, state.lights.map((l) =>
+        h("div", { class: "chip", "data-light": l.index },
+          h("span", { class: "dot" }), h("span", { class: "chip-name", title: l.device }, l.device), h("span", { class: "chip-mode", "data-mode": "" }))))
+      : h("div", { class: "hint", style: "margin:0" }, "No lighting rule matches any device.");
 
-  mount(
-    h("h2", {}, "Temperatures"), readouts,
-    h("div", { class: "layout" },
-      h("section", {}, h("h2", {}, "Fans and pumps"), fans),
-      h("section", {}, h("h2", {}, "Lighting"), lights)));
+  mount(h("div", { id: "ov" },
+    h("h2", {}, "Temperatures"),
+    temps.length ? h("div", { class: "tiles" }, temps) : h("div", { class: "empty" }, "No temperature mixes yet. Add them on the Mixes tab."),
+    h("h2", {}, "Fans and pumps"),
+    fans.length ? h("div", { class: "fans" }, fans) : h("div", { class: "empty" }, "No fans are switched on. Turn them on in the Fans tab."),
+    h("h2", {}, "Lighting"), lights));
+}
+
+const liveFan = (name) => state?.fans.find((x) => x.name === name);
+
+function updateOverview() {
+  for (const el of document.querySelectorAll("[data-mix]")) {
+    const v = state.mixes[el.dataset.mix];
+    el.style.setProperty("--heat", heat(v));
+    el.querySelector("[data-v]").textContent = fmt(v);
+    el.querySelector("[data-spark]").replaceChildren(spark(trend[el.dataset.mix] || []));
+  }
+  for (const el of document.querySelectorAll("[data-fan]")) {
+    const f = liveFan(el.dataset.fan);
+    if (!f) continue;
+    el.classList.toggle("problem", !!f.problem);
+    el.querySelector("[data-pct]").textContent = fmt(f.applied);
+    el.querySelector("[data-rpm]").textContent = f.rpm === null ? "" : `${fmt(f.rpm)} rpm`;
+    const bar = el.querySelector("[data-bar]");
+    if (bar) bar.style.width = `${Math.max(0, Math.min(100, f.applied))}%`;
+    el.querySelector("[data-sub]").textContent = f.calibrating ? "Calibrating…"
+      : f.problem ? f.problem
+      : f.manual ? (state.emergency ? "Manual, overridden by the emergency limit" : "Fixed speed" + (f.temperature === null ? "" : ` · ${fmt(f.temperature)}°C`))
+      : `${f.curve} curve · ${fmt(f.temperature)}°C`;
+  }
+  for (const el of document.querySelectorAll("[data-light]")) {
+    const l = state.lights.find((x) => String(x.index) === el.dataset.light);
+    if (!l) continue;
+    const dot = el.querySelector(".dot");
+    dot.style.background = l.color; dot.style.boxShadow = `0 0 12px ${l.color}`;
+    el.querySelector("[data-mode]").textContent = l.mode;
+  }
+}
+
+// Manual speed is applied at once, without the Save bar.
+async function setManual(name, manual, percent) {
+  const r = await api.send("POST", "fans/manual", { name, manual, percent });
+  if (!r.ok) { alertBar("Could not change that fan."); return; }
+  for (const cfg of [saved, draft]) {
+    const f = cfg?.fans.find((x) => x.name === name);
+    if (f) { f.manual = manual; f.manualPercent = percent; }
+  }
+  await poll();
+}
+const slideTimers = {};
+function slideManual(name, percent) {
+  clearTimeout(slideTimers[name]);
+  slideTimers[name] = setTimeout(() => setManual(name, true, percent), 120);
 }
 
 // Cheap live updates on editor tabs (do not rebuild inputs the user is typing in).
@@ -652,7 +722,9 @@ function renderSettings() {
     h("div", { class: "panel" },
       h("div", { class: "fields" },
         field("Emergency at °C", num(draft.emergencyTemperature, (v) => (draft.emergencyTemperature = v), { min: 50, max: 110 })),
-        field("Update every (ms)", num(draft.pollIntervalMs, (v) => (draft.pollIntervalMs = v), { min: 250, max: 10000, step: 250 }))),
+        field("Read sensors", select([[250, "4 times a second"], [500, "Twice a second"], [1000, "Every second"], [2000, "Every 2 seconds"], [5000, "Every 5 seconds"]]
+          .concat([250, 500, 1000, 2000, 5000].includes(draft.pollIntervalMs) ? [] : [[draft.pollIntervalMs, `Every ${draft.pollIntervalMs} ms`]])
+          .map(([v, l]) => [String(v), l]), String(draft.pollIntervalMs), (v) => (draft.pollIntervalMs = +v)))),
       h("p", { class: "hint" }, "When any of these reach the emergency temperature, every fan goes to 100% until they are 5°C below it."),
       h("div", { class: "row" }, Object.keys(draft.mixes).map((m) => h("label", { class: "row tag" },
         h("input", { type: "checkbox", checked: draft.emergencySensors.includes(m), onchange: (e) => { draft.emergencySensors = e.target.checked ? [...draft.emergencySensors, m] : draft.emergencySensors.filter((x) => x !== m); changed(); } }), m)))),
@@ -757,5 +829,5 @@ window.addEventListener("hashchange", () => { const t = location.hash.slice(1); 
   render();
   watchCalibration().catch(() => {});
   pollUpdate();
-  setInterval(poll, 1000);
+  setTimeout(pollLoop, pollEvery());
 })();

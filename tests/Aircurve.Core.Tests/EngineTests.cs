@@ -246,6 +246,36 @@ public class EngineTests
     }
 }
 
+public class ManualFanTests
+{
+    [Fact]
+    public void Manual_fan_holds_its_speed_until_an_emergency()
+    {
+        var hw = new FakeHardware();
+        hw.Values["cpu"] = 50;
+        var cfg = new AircurveConfig
+        {
+            EmergencyTemperature = 90,
+            EmergencySensors = { "cpu" },
+            Curves = { ["c"] = new FanCurve { Sensor = "cpu", Points = { new(30, 20), new(70, 100) }, RampUpPerSecond = 5, RampDownPerSecond = 5 } },
+            Fans = { new FanConfig { Name = "front", Control = "ctl", Curve = "c", MinPercent = 25, Manual = true, ManualPercent = 10 } },
+        };
+        var engine = new ControlEngine(hw, null, new FakeProcesses(), () => cfg);
+        var t = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        engine.Tick(t);
+        Assert.Equal(10, hw.Set["ctl"]);
+        Assert.True(engine.State!.Fans[0].Manual);
+
+        cfg.Fans[0].ManualPercent = 80;
+        engine.Tick(t.AddSeconds(1));
+        Assert.Equal(80, hw.Set["ctl"]);
+
+        hw.Values["cpu"] = 95;
+        engine.Tick(t.AddSeconds(2));
+        Assert.Equal(100, hw.Set["ctl"]);
+    }
+}
+
 public class StarterConfigTests
 {
     private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);

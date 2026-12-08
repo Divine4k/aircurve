@@ -1,6 +1,6 @@
 namespace Aircurve.Core;
 
-public sealed record FanState(string Name, string Control, string Curve, float? Temperature, float Target, float Applied, float? Rpm, bool Calibrating, string? Problem);
+public sealed record FanState(string Name, string Control, string Curve, float? Temperature, float Target, float Applied, float? Rpm, bool Calibrating, string? Problem, bool Manual = false);
 public sealed record LightState(int Index, string Device, string Color, string Mode);
 public sealed record EngineState(
     DateTimeOffset Time,
@@ -166,12 +166,20 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         float? rpm = fan.RpmSensor is { } rs ? hardware.Read(rs) : null;
 
         if (_held.Contains(fan.Name))
-            return new FanState(fan.Name, fan.Control, curveName, null, rt.Applied, rt.Applied, rpm, true, null);
+            return new FanState(fan.Name, fan.Control, curveName, null, rt.Applied, rt.Applied, rpm, true, null, fan.Manual);
 
         string? problem = null;
         float? temp = null;
         float target;
-        if (curve == null)
+        // A fixed speed the user picked. Only an emergency overrides it.
+        var manual = fan.Manual && !_emergency;
+        if (manual)
+        {
+            target = Math.Clamp(fan.ManualPercent, 0, 100);
+            if (curve != null) temp = Resolve(cfg, curve.Sensor);
+            rt.HeldTemp = null;
+        }
+        else if (curve == null)
         {
             problem = $"Curve '{curveName}' is missing";
             target = 100;
@@ -195,14 +203,14 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         if (_emergency) target = 100;
         var failSafe = problem != null || _emergency;
 
-        if (!failSafe)
+        if (!failSafe && !manual)
         {
             if (target < fan.MinPercent) target = fan.AllowStop && target < fan.MinPercent / 2 ? 0 : fan.MinPercent;
             target = Math.Min(target, fan.MaxPercent);
         }
 
         float applied;
-        if (failSafe) applied = target; // never ramp slowly into a fail-safe
+        if (failSafe || manual) applied = target; // never ramp slowly into a fail-safe; a manual speed applies at once
         else
         {
             var delta = target - rt.Applied;
@@ -228,7 +236,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         rt.Applied = applied;
         rt.Initialized = true;
 
-        if (fan.RpmSensor != null && rpm is 0 && applied >= 40 && !fan.AllowStop)
+        if (fan.RpmSensor != null && rpm is 0 && applied >= 40 && (manual || !fan.AllowStop))
         {
             rt.StallSeconds += dt;
             if (rt.StallSeconds > 10) warnings.Add($"{fan.Name} reads 0 RPM at {applied:0}%. Is it connected?");
@@ -236,7 +244,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         else rt.StallSeconds = 0;
         if (problem != null) warnings.Add($"{fan.Name}: {problem}, running at 100%.");
 
-        return new FanState(fan.Name, fan.Control, curveName, temp, target, sent, rpm, false, problem);
+        return new FanState(fan.Name, fan.Control, curveName, temp, target, sent, rpm, false, problem, fan.Manual);
     }
 
     private List<LightState> DriveLights(AircurveConfig cfg, Profile? profile, DateTimeOffset now, List<string> warnings)

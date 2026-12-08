@@ -105,6 +105,9 @@ public sealed class FanConfig
     public float? StartPercent { get; set; }
     public float? MaxRpm { get; set; }
     public bool Enabled { get; set; } = true;
+    /// <summary>Hold a fixed speed instead of following the curve. An emergency still wins.</summary>
+    public bool Manual { get; set; }
+    public float ManualPercent { get; set; } = 50;
 }
 
 public sealed class Profile
@@ -167,6 +170,7 @@ public static class ConfigValidator
             else if (!fanNames.Add(f.Name)) errors.Add($"Two fans are named '{f.Name}'.");
             if (string.IsNullOrWhiteSpace(f.Control)) errors.Add($"Fan '{f.Name}' has no control.");
             if (!c.Curves.ContainsKey(f.Curve)) errors.Add($"Fan '{f.Name}' uses missing curve '{f.Curve}'.");
+            if (f.ManualPercent is < 0 or > 100 || float.IsNaN(f.ManualPercent)) errors.Add($"Fan '{f.Name}': the manual speed must be between 0 and 100.");
             if (f.MinPercent < 0 || f.MaxPercent > 100 || f.MinPercent > f.MaxPercent)
                 errors.Add($"Fan '{f.Name}' needs 0 <= min <= max <= 100.");
         }

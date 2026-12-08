@@ -105,6 +105,18 @@ api.MapPost("/profile", (ControlEngine e, ProfileRequest body) =>
     e.ManualProfile = body.Name;
     return Results.Ok(new { manual = e.ManualProfile });
 });
+// Switches one fan between its curve and a fixed speed, straight away and without the Save bar.
+api.MapPost("/fans/manual", (ManualRequest body) =>
+{
+    if (float.IsNaN(body.Percent) || body.Percent is < 0 or > 100) return Results.BadRequest(new { errors = new[] { "The speed must be between 0 and 100." } });
+    var cfg = ConfigJson.Deserialize(ConfigJson.Serialize(store.Current));
+    var fan = cfg.Fans.FirstOrDefault(f => f.Name.Equals(body.Name, StringComparison.OrdinalIgnoreCase));
+    if (fan == null) return Results.NotFound();
+    fan.Manual = body.Manual;
+    fan.ManualPercent = body.Percent;
+    store.Save(cfg);
+    return Results.Ok(new { fan.Name, fan.Manual, fan.ManualPercent });
+});
 // What Aircurve's own USB drivers can see. Handy when a device doesn't show up.
 api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
 {
@@ -147,3 +159,4 @@ string? GetArg(string name)
 }
 
 record ProfileRequest(string? Name);
+record ManualRequest(string Name, bool Manual, float Percent);
