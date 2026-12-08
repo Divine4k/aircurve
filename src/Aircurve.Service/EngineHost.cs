@@ -32,8 +32,25 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
         return base.StartAsync(ct);
     }
 
+    /// <summary>Extra lighting frames between control ticks, only while an effect is moving.</summary>
+    private async Task LightLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(engine.LightsAnimated ? 50 : 500, ct).ConfigureAwait(false);
+                if (!engine.LightsAnimated) continue;
+                try { engine.TickLights(DateTimeOffset.UtcNow); }
+                catch (Exception e) { log.LogDebug("Lighting frame failed: {Message}", e.Message); }
+            }
+        }
+        catch (OperationCanceledException) { /* stopping */ }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        _ = Task.Run(() => LightLoopAsync(ct), ct);
         var interval = store.Current.PollIntervalMs;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(interval));
         do

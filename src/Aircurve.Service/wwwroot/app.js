@@ -543,52 +543,222 @@ function gradientCss(stops) {
   const lo = s[0].temperature, hi = s[s.length - 1].temperature || lo + 1;
   return `linear-gradient(90deg, ${s.map((x) => `${x.color} ${((x.temperature - lo) / Math.max(1, hi - lo)) * 100}%`).join(", ")})`;
 }
-function ruleEditor(rules, i) {
-  const r = rules[i];
-  const devices = [["*", "All devices"], ...hardware.lights.map((d) => [d.name, d.name])];
-  if (!devices.some(([v]) => v === r.device)) devices.push([r.device, `${r.device} (name contains)`]);
+// ----- effects (the same maths the service runs, so the preview is true to the hardware) -----
+const EFFECTS = [
+  ["static", "Single color"], ["breathing", "Breathing"], ["spectrum", "Color cycle"], ["rainbow", "Rainbow wave"],
+  ["gradient", "Flowing gradient"], ["comet", "Comet"], ["temperature", "Follow temperature"], ["off", "Off"],
+];
+const MOVING = new Set(["breathing", "spectrum", "rainbow", "gradient", "comet"]);
+const frac = (v) => v - Math.floor(v);
+const hexRgb = (hex) => { const v = parseInt((hex || "#000000").slice(1), 16) || 0; return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+const mixRgb = (a, b, t) => a.map((x, i) => x + (b[i] - x) * Math.max(0, Math.min(1, t)));
+function hue(hv) {
+  const x = frac(hv) * 6, f = x - Math.floor(x);
+  return [[255, f * 255, 0], [(1 - f) * 255, 255, 0], [0, 255, f * 255], [0, (1 - f) * 255, 255], [f * 255, 0, 255], [255, 0, (1 - f) * 255]][Math.floor(x) % 6];
+}
+function effectPeriod(mode, speed) {
+  const [slow, fast] = { breathing: [9, 1.2], spectrum: [40, 3], comet: [5, 0.6] }[mode] ?? [16, 1.5];
+  return slow * Math.pow(fast / slow, Math.max(0, Math.min(100, speed ?? 50)) / 100);
+}
+function temperatureRgb(rule) {
+  const stops = [...(rule.gradient ?? [])].sort((x, y) => x.temperature - y.temperature);
+  if (!stops.length) return [0, 0, 0];
+  const t = state?.mixes[rule.sensor] ?? state?.sensors.find((x) => x.id === rule.sensor)?.value ?? Infinity;
+  if (t <= stops[0].temperature) return hexRgb(stops[0].color);
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i].temperature) {
+    const a = stops[i - 1], b2 = stops[i], span = b2.temperature - a.temperature;
+    return mixRgb(hexRgb(a.color), hexRgb(b2.color), span <= 0 ? 1 : (t - a.temperature) / span);
+  }
+  return hexRgb(stops[stops.length - 1].color);
+}
+function renderEffect(rule, seconds, n) {
+  let phase = frac(seconds / effectPeriod(rule.mode, rule.speed));
+  if (rule.reverse) phase = 1 - phase;
+  const base = hexRgb(rule.color), out = [];
+  const pal = (rule.colors?.length ? rule.colors : [rule.color]).map(hexRgb);
+  for (let i = 0; i < n; i++) {
+    let c;
+    switch (rule.mode) {
+      case "off": c = [0, 0, 0]; break;
+      case "temperature": c = temperatureRgb(rule); break;
+      case "breathing": c = base.map((x) => x * (0.06 + 0.94 * (0.5 - 0.5 * Math.cos(phase * 2 * Math.PI)))); break;
+      case "spectrum": c = hue(phase); break;
+      case "rainbow": c = hue(i / n + phase); break;
+      case "gradient": {
+        const x = frac(i / n + phase) * pal.length, k = Math.floor(x) % pal.length;
+        c = pal.length === 1 ? pal[0] : mixRgb(pal[k], pal[(k + 1) % pal.length], x - Math.floor(x)); break;
+      }
+      case "comet": {
+        if (n === 1) { c = base.map((x) => x * Math.pow(1 - phase, 2)); break; }
+        const head = phase * n, tail = Math.max(2, n / 3);
+        const behind = (rule.reverse ? frac((i - head) / n) : frac((head - i) / n)) * n;
+        c = base.map((x) => x * (behind < tail ? Math.pow(1 - behind / tail, 2) : 0)); break;
+      }
+      default: c = base;
+    }
+    const k = rule.mode === "off" ? 1 : Math.max(0, Math.min(100, rule.brightness ?? 100)) / 100;
+    out.push(c.map((x) => Math.round(x * k)));
+  }
+  return out;
+}
+
+function normalizeRule(r) {
+  r.colors ??= []; r.speed ??= 50; r.brightness ??= 100; r.reverse ??= false; r.gradient ??= []; r.color ??= "#2f6bff";
+  return r;
+}
+const newRule = (device) => normalizeRule({ device, mode: "static", color: "#2f6bff", sensor: null, gradient: [] });
+
+// The controls for one effect. Used for the whole PC, for one device, and inside profiles.
+function effectEditor(r) {
+  normalizeRule(r);
+  const color = (get, set) => h("input", { type: "color", value: get(), oninput: (e) => { set(e.target.value); changed(); } });
+  const slider = (label, key) => field(label, h("input", { type: "range", min: 0, max: 100, value: r[key], oninput: (e) => { r[key] = +e.target.value; changed(); } }));
   const body = [];
-  if (r.mode === "static") body.push(field("Color", h("input", { type: "color", value: r.color, oninput: (e) => { r.color = e.target.value; changed(); } })));
+  if (["static", "breathing", "comet"].includes(r.mode)) body.push(field("Color", color(() => r.color, (v) => (r.color = v))));
+  if (r.mode === "gradient") body.push(field("Colors", h("div", { class: "stops" },
+    r.colors.map((c, j) => h("span", { class: "stop" }, color(() => r.colors[j], (v) => (r.colors[j] = v)),
+      h("button", { class: "small danger", disabled: r.colors.length <= 2, title: "Remove this color", onclick: () => { r.colors.splice(j, 1); changed(); render(); } }, "✕"))),
+    h("button", { class: "small", disabled: r.colors.length >= 8, onclick: () => { r.colors.push("#ffffff"); changed(); render(); } }, "+ Color"))));
   if (r.mode === "temperature") {
     body.push(field("Follows", h("select", { onchange: (e) => { r.sensor = e.target.value; changed(); } }, sensorOptions(r.sensor))));
     body.push(h("div", { style: "flex-basis:100%" },
       h("div", { class: "stops" },
-        r.gradient.map((s, j) => h("span", { class: "stop" },
-          num(s.temperature, (v) => { s.temperature = v; }, { min: 0, max: 120 }), "°C",
-          h("input", { type: "color", value: s.color, oninput: (e) => { s.color = e.target.value; changed(); e.target.closest(".card").querySelector(".swatchbar").style.background = gradientCss(r.gradient); } }),
+        r.gradient.map((st, j) => h("span", { class: "stop" },
+          num(st.temperature, (v) => { st.temperature = v; }, { min: 0, max: 120 }), "°C",
+          h("input", { type: "color", value: st.color, oninput: (e) => { st.color = e.target.value; changed(); e.target.closest(".fx").querySelector(".swatchbar").style.background = gradientCss(r.gradient); } }),
           h("button", { class: "small danger", disabled: r.gradient.length <= 1, onclick: () => { r.gradient.splice(j, 1); changed(); render(); } }, "✕"))),
         h("button", { class: "small", onclick: () => { const last = r.gradient[r.gradient.length - 1]; r.gradient.push({ temperature: (last?.temperature ?? 40) + 10, color: last?.color ?? "#ffffff" }); changed(); render(); } }, "+ Stop")),
       h("div", { class: "swatchbar", style: `background:${gradientCss(r.gradient)}` })));
   }
+  if (MOVING.has(r.mode)) body.push(slider("Speed", "speed"));
+  if (r.mode !== "off") body.push(slider("Brightness", "brightness"));
+  if (["rainbow", "gradient", "comet"].includes(r.mode))
+    body.push(field("Direction", select([["false", "Forward"], ["true", "Backward"]], String(r.reverse), (v) => (r.reverse = v === "true"))));
+  return h("div", { class: "fx" },
+    h("div", { class: "fxpick" }, EFFECTS.map(([id, label]) => h("button", { class: r.mode === id ? "on" : "", onclick: () => {
+      r.mode = id;
+      if (id === "temperature" && !r.gradient.length) r.gradient = [{ temperature: 35, color: "#2f6bff" }, { temperature: 50, color: "#00d0c8" }, { temperature: 65, color: "#ffb000" }, { temperature: 80, color: "#ff2a1a" }];
+      if (id === "temperature" && !r.sensor) r.sensor = Object.keys(draft.mixes)[0] ?? "";
+      if (id === "gradient" && r.colors.length < 2) r.colors = ["#2f6bff", "#00d0c8", "#b14cff"];
+      changed(); render();
+    } }, label))),
+    body.length ? h("div", { class: "fields", style: "margin:14px 0 0" }, body) : null);
+}
+
+// Rule list with free device matching, kept for profiles that carry their own lighting.
+function ruleEditor(rules, i) {
+  const r = rules[i];
+  const devices = [["*", "All devices"], ...hardware.lights.map((d) => [d.name, d.name])];
+  if (!devices.some(([v]) => v === r.device)) devices.push([r.device, `${r.device} (name contains)`]);
   return h("div", { class: "card" },
     h("div", { class: "head" },
-      h("strong", {}, `Rule ${i + 1}`),
-      h("button", { class: "small", disabled: i === 0, title: "Move up", onclick: () => { [rules[i - 1], rules[i]] = [rules[i], rules[i - 1]]; changed(); render(); } }, "↑"),
+      field("Applies to", select(devices, r.device, (v) => (r.device = v))),
+      h("button", { class: "small", disabled: i === 0, title: "Move up (the first match wins)", onclick: () => { [rules[i - 1], rules[i]] = [rules[i], rules[i - 1]]; changed(); render(); } }, "↑"),
       h("button", { class: "small danger", style: "margin-left:auto", onclick: () => { rules.splice(i, 1); changed(); render(); } }, "Remove")),
-    h("div", { class: "fields" },
-      field("Device", select(devices, r.device, (v) => (r.device = v))),
-      field("Mode", select([["temperature", "Follow temperature"], ["static", "Single color"], ["off", "Off"]], r.mode, (v) => {
-        r.mode = v;
-        if (v === "temperature" && !r.gradient.length) r.gradient = [{ temperature: 35, color: "#2f6bff" }, { temperature: 80, color: "#ff2a1a" }];
-        if (v === "temperature" && !r.sensor) r.sensor = Object.keys(draft.mixes)[0] ?? "";
-      })),
-      body));
+    effectEditor(r));
 }
 function rulesSection(rules) {
   return [
     rules.map((_, i) => ruleEditor(rules, i)),
-    h("button", { class: "ghost", onclick: () => { rules.push({ device: "*", mode: "static", color: "#2f6bff", sensor: null, gradient: [] }); changed(); render(); } }, "+ Add rule"),
+    h("button", { class: "ghost", onclick: () => { rules.push(newRule("*")); changed(); render(); } }, "+ Add rule"),
   ];
 }
+
+// ----- live preview: fans as rings of LEDs, everything else as a strip -----
+let previews = [];   // { rule: () => rule, leds: [elements], n }
+function ledPreview(dev, getRule) {
+  const n = Math.max(1, dev.frameLeds ?? 1), shown = Math.max(n, dev.type === "Fans" ? 16 : 1), leds = [];
+  let art;
+  if (dev.type === "Fans") {
+    const fans = Math.max(1, Math.round(shown / 16)), per = shown / fans;
+    art = h("svg", { class: "rings", viewBox: `0 0 ${fans * 76} 76`, style: `max-width:${fans * 92}px` },
+      Array.from({ length: fans }, (_, f) => h("g", { transform: `translate(${f * 76 + 38} 38)` },
+        h("circle", { r: 33, class: "ring-body" }), h("circle", { r: 11, class: "ring-hub" }),
+        Array.from({ length: per }, (_, i) => {
+          const a = (i / per) * 2 * Math.PI - Math.PI / 2;
+          const led = h("circle", { cx: Math.cos(a) * 27, cy: Math.sin(a) * 27, r: 3.6 });
+          leds.push(led); return led;
+        }))));
+  } else if (dev.type === "Cooler") {
+    art = h("svg", { class: "rings", viewBox: "0 0 76 76", style: "max-width:92px" },
+      h("circle", { cx: 38, cy: 38, r: 33, class: "ring-body" }),
+      (() => { const ring = h("circle", { cx: 38, cy: 38, r: 25, fill: "none", "stroke-width": 6 }); leds.push(ring); return ring; })(),
+      (() => { const logo = h("circle", { cx: 38, cy: 38, r: 7 }); leds.push(logo); return logo; })());
+  } else {
+    art = h("div", { class: "ledbar" }, (() => { const el = h("i", {}); leds.push(el); return el; })());
+  }
+  previews.push({ rule: getRule, leds, n, single: n === 1 });
+  return art;
+}
+let painting = false;
+function startPreviews() { if (!painting) { painting = true; requestAnimationFrame(paintPreviews); } }
+function paintPreviews() {
+  if (tab !== "lighting") { painting = false; return; }
+  const seconds = Date.now() / 1000;
+  for (const p of previews) {
+    const rule = p.rule();
+    const frame = rule ? renderEffect(rule, seconds, p.n) : [[30, 34, 38]];
+    p.leds.forEach((el, i) => {
+      const c = frame[p.single ? 0 : i % frame.length] ?? [0, 0, 0], css = `rgb(${c.join(",")})`;
+      if (el instanceof SVGElement) { if (el.getAttribute("fill") === "none") el.style.stroke = css; else el.style.fill = css; el.style.filter = `drop-shadow(0 0 3px ${css})`; }
+      else el.style.background = css;
+    });
+  }
+  requestAnimationFrame(paintPreviews);
+}
+
+let usbInfo = null;
 function renderLighting() {
-  const devs = hardware.lights.length
-    ? h("div", { class: "row" }, hardware.lights.map((d) => h("span", { class: "tag" }, `${d.name} · ${d.ledCount} LEDs`)))
-    : h("div", { class: "empty" }, "No lighting devices found yet. Aircurve looks for the Lian Li hub and the Kraken every few seconds. L-Connect and NZXT CAM must be closed.");
-  mount(
-    h("h2", {}, "Devices"), devs,
-    h("h2", {}, "Rules"),
-    h("p", { class: "hint" }, "For each device the first rule that matches wins. Put specific devices above “All devices”. A profile can replace these rules on the Profiles tab."),
-    rulesSection(draft.lighting));
+  previews = [];
+  draft.lighting.forEach(normalizeRule);
+  let everything = draft.lighting.find((r) => r.device === "*");
+  const ownRule = (d) => draft.lighting.find((r) => r.device !== "*" && d.name.toLowerCase().includes(r.device.toLowerCase()));
+  const effective = (d) => draft.lighting.find((r) => r.device === "*" || d.name.toLowerCase().includes(r.device.toLowerCase()));
+
+  const all = h("div", { class: "card" },
+    h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below. Moving effects stay in step across all parts.")),
+    everything ? effectEditor(everything)
+      : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"));
+
+  const cards = hardware.lights.map((d) => {
+    const own = ownRule(d);
+    const setOwn = (on) => {
+      if (on && !own) draft.lighting.unshift({ ...structuredClone(normalizeRule(everything ?? newRule("*"))), device: d.name });
+      if (!on && own) draft.lighting.splice(draft.lighting.indexOf(own), 1);
+      changed(); render();
+    };
+    return h("div", { class: "card dev" },
+      h("div", { class: "head" },
+        h("div", { style: "min-width:0" }, h("strong", {}, d.name),
+          h("div", { class: "hint", style: "margin:2px 0 0" }, d.type === "Fans" ? `${d.ledCount} LEDs, each with its own color` : d.frameLeds > 1 ? `${d.ledCount} LEDs` : "One color for the whole part")),
+        h("div", { class: "seg", style: "margin-left:auto" },
+          h("button", { class: own ? "" : "on", onclick: () => setOwn(false) }, "Same as whole PC"),
+          h("button", { class: own ? "on" : "", onclick: () => setOwn(true) }, "Own effect"))),
+      ledPreview(d, () => effective(d)),
+      own ? effectEditor(own) : null);
+  });
+
+  // Parts that should have lights but aren't showing up, each with the reason.
+  const missing = [];
+  const has = (word) => hardware.lights.some((d) => d.name.toLowerCase().includes(word));
+  if (!has("lian li")) missing.push(["Lian Li fans", usbInfo?.hubStatus ?? "The fan hub hasn't been found yet."]);
+  if (!has("kraken")) missing.push(["NZXT Kraken", draft.devices.krakenLighting ? "Not found. NZXT CAM must be closed." : "Turned off in Settings."]);
+  if (!has("msi") && !has("motherboard")) missing.push(["Motherboard lights and RGB headers",
+    draft.devices.msiLighting ? "Turned on. It appears here after you save, if the board answers." : "Turned off, so the board keeps its own default lighting.",
+    draft.devices.msiLighting ? null : h("button", { class: "small", onclick: () => { draft.devices.msiLighting = true; changed(); render(); } }, "Turn on")]);
+  missing.push(["Graphics card", "Not supported yet. Each card brand needs its own driver."]);
+
+  mount(...[
+    draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
+    h("h2", {}, "Effect"), all,
+    h("h2", {}, "Parts"),
+    cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
+    h("h2", {}, "Not lit by Aircurve yet"),
+    h("div", { class: "panel" }, h("table", { class: "t" }, h("tbody", {}, missing.map(([name, why, action]) =>
+      h("tr", {}, h("td", { style: "white-space:nowrap;font-weight:600" }, name), h("td", { style: "color:var(--muted)" }, why), h("td", { style: "text-align:right" }, action ?? "")))))),
+  ].filter(Boolean));
+  startPreviews();
+  if (!usbInfo) api.get("devices").then((d) => { usbInfo = d; if (tab === "lighting") render(); }).catch(() => {});
 }
 
 // ---------- profiles ----------

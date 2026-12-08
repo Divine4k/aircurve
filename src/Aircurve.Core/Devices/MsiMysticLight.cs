@@ -99,6 +99,7 @@ public sealed class MsiMysticLight(IHidBus bus, Func<bool> enabled, Action<strin
         public string Name => "MSI motherboard";
         public string Type => "Motherboard";
         public int LedCount => 0;
+        public int MaxFps => 4;
         public void SetColor(Rgb color) => owner.Set(color);
     }
 }

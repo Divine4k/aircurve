@@ -1,7 +1,7 @@
 namespace Aircurve.Core;
 
 public sealed record FanState(string Name, string Control, string Curve, float? Temperature, float Target, float Applied, float? Rpm, bool Calibrating, string? Problem, bool Manual = false);
-public sealed record LightState(int Index, string Device, string Color, string Mode);
+public sealed record LightState(int Index, string Device, string Color, string Mode, IReadOnlyList<string>? Leds = null);
 public sealed record EngineState(
     DateTimeOffset Time,
     string ActiveProfile,
@@ -28,7 +28,10 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
     private readonly object _gate = new();
     private readonly Dictionary<string, FanRuntime> _fans = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, Rgb> _lastColors = new();
+    private readonly Dictionary<int, (Rgb[]? Leds, DateTimeOffset At)> _lastFrames = new();
+    private readonly List<string> _lightWarnings = new();
+    private List<LightState> _lights = new();
+    private Profile? _lightProfile;
     private readonly Dictionary<string, (float Min, float Max)> _minMax = new();
     private bool _lightingFailed;
     private readonly HashSet<string> _held = new(StringComparer.OrdinalIgnoreCase);
@@ -249,8 +252,8 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
     private List<LightState> DriveLights(AircurveConfig cfg, Profile? profile, DateTimeOffset now, List<string> warnings)
     {
-        var result = new List<LightState>();
-        if (lighting == null || !cfg.LightingEnabled) return result;
+        _lightProfile = profile;
+        if (lighting == null || !cfg.LightingEnabled) return _lights = new();
         // Look for devices again after a failure, and every so often in case one was plugged in
         // or another program changed the colors.
         var wait = !lighting.Connected || _lightingFailed ? LightReconnectEvery : LightRefreshEvery;
@@ -259,59 +262,87 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
             _lastLightConnect = now;
             _lightingFailed = false;
             lighting.TryConnect();
-            _lastColors.Clear();
+            _lastFrames.Clear();
         }
-        if (!lighting.Connected) return result;
+        _lightWarnings.Clear();
+        RenderLights(cfg, now);
+        warnings.AddRange(_lightWarnings);
+        return _lights;
+    }
 
-        var rules = profile?.Lighting ?? cfg.Lighting;
-        foreach (var dev in lighting.Devices)
+    /// <summary>
+    /// Draws the next lighting frame. The control tick calls this once; the service also calls it
+    /// many times a second in between so moving effects look smooth.
+    /// </summary>
+    public void TickLights(DateTimeOffset now)
+    {
+        lock (_gate)
         {
-            var rule = rules.FirstOrDefault(r => r.Matches(dev.Name));
-            if (rule == null) continue;
-            var color = rule.Mode switch
-            {
-                LightMode.Off => Rgb.Black,
-                LightMode.Static => Rgb.TryParse(rule.Color, out var c) ? c : Rgb.Black,
-                _ => GradientColor(rule, Resolve(cfg, rule.Sensor ?? "")),
-            };
-            // Skip changes the eye can't see, to keep USB traffic low.
-            if (!_lastColors.TryGetValue(dev.Index, out var prev) || Distance(prev, color) >= 4 || (color == Rgb.Black && prev != color))
-            {
-                try
-                {
-                    lighting.SetColor(dev.Index, color);
-                    _lastColors[dev.Index] = color;
-                }
-                catch (Exception e)
-                {
-                    warnings.Add($"Lighting {dev.Name}: {e.Message}");
-                    _lightingFailed = true;
-                }
-            }
-            else color = prev;
-            result.Add(new LightState(dev.Index, dev.Name, color.ToString(), rule.Mode.ToString().ToLowerInvariant()));
+            if (_state == null || lighting == null) return;
+            var cfg = config();
+            if (!cfg.LightingEnabled) return;
+            RenderLights(cfg, now);
         }
-        return result;
+    }
+
+    /// <summary>True while any device runs a moving effect, so the caller knows fast frames are worth it.</summary>
+    public bool LightsAnimated { get; private set; }
+    public IReadOnlyList<LightState> Lights { get { lock (_gate) return _lights; } }
+
+    private void RenderLights(AircurveConfig cfg, DateTimeOffset now)
+    {
+        var result = new List<LightState>();
+        var animated = false;
+        if (lighting!.Connected)
+        {
+            var rules = _lightProfile?.Lighting ?? cfg.Lighting;
+            var seconds = now.ToUnixTimeMilliseconds() / 1000.0;
+            foreach (var dev in lighting.Devices)
+            {
+                var rule = rules.FirstOrDefault(r => r.Matches(dev.Name));
+                if (rule == null) continue;
+                var moving = LightEffects.Animated(rule.Mode);
+                animated |= moving;
+                var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
+                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature ? Resolve(cfg, rule.Sensor ?? "") : null, frame);
+
+                _lastFrames.TryGetValue(dev.Index, out var last);
+                // Each device has its own pace; sending faster than it can take frames makes it stutter.
+                var due = last.Leds == null || (now - last.At).TotalMilliseconds >= 1000.0 / Math.Max(1, dev.MaxFps) - 5;
+                // Skip changes the eye can't see, to keep USB traffic low.
+                if (due && (last.Leds == null || Differs(last.Leds, frame, moving ? 1 : 4)))
+                {
+                    try
+                    {
+                        lighting.SetLeds(dev.Index, frame);
+                        _lastFrames[dev.Index] = (frame, now);
+                    }
+                    catch (Exception e)
+                    {
+                        _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");
+                        _lightingFailed = true;
+                    }
+                }
+                else if (last.Leds != null) frame = last.Leds;
+                result.Add(new LightState(dev.Index, dev.Name, frame[0].ToString(), rule.Mode.ToString().ToLowerInvariant(),
+                    frame.Select(c => c.ToString()).ToList()));
+            }
+        }
+        LightsAnimated = animated;
+        _lights = result;
+    }
+
+    private static bool Differs(Rgb[] a, Rgb[] b, int threshold)
+    {
+        if (a.Length != b.Length) return true;
+        for (var i = 0; i < a.Length; i++)
+            if (Distance(a[i], b[i]) >= threshold || (b[i] == Rgb.Black && a[i] != b[i])) return true;
+        return false;
     }
 
     private static int Distance(Rgb a, Rgb b) => Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
 
-    public static Rgb GradientColor(LightRule rule, float? temperature)
-    {
-        var stops = rule.Gradient.OrderBy(s => s.Temperature).ToList();
-        if (stops.Count == 0) return Rgb.Black;
-        // No reading: show the hottest color so a broken sensor is visible.
-        var t = temperature ?? float.MaxValue;
-        if (t <= stops[0].Temperature) return Rgb.Parse(stops[0].Color);
-        for (var i = 1; i < stops.Count; i++)
-            if (t <= stops[i].Temperature)
-            {
-                var (a, b) = (stops[i - 1], stops[i]);
-                var span = b.Temperature - a.Temperature;
-                return Rgb.Lerp(Rgb.Parse(a.Color), Rgb.Parse(b.Color), span <= 0 ? 1 : (t - a.Temperature) / span);
-            }
-        return Rgb.Parse(stops[^1].Color);
-    }
+    public static Rgb GradientColor(LightRule rule, float? temperature) => LightEffects.TemperatureColor(rule, temperature);
 
     private float? Resolve(AircurveConfig cfg, string nameOrId) =>
         cfg.Mixes.TryGetValue(nameOrId, out var mix) ? ResolveMix(mix) : Valid(hardware.Read(nameOrId));

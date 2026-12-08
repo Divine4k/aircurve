@@ -160,3 +160,18 @@ table.mon tr[data-mon]:hover td { background: var(--panel-2); }
 .top .tabs { margin-right: auto; }
 .update-pill { border: 1px solid var(--accent); color: var(--accent); background: rgba(0,208,200,.08); border-radius: 999px; padding: 6px 14px; cursor: pointer; font-weight: 600; white-space: nowrap; }
 .update-pill:hover:not(:disabled) { background: var(--accent); color: #031716; }
+
+/* Lighting */
+.fxpick { display: flex; flex-wrap: wrap; gap: 6px; }
+.fxpick button { border: 1px solid var(--line); background: var(--bg); padding: 6px 12px; border-radius: 999px; color: var(--muted); cursor: pointer; }
+.fxpick button:hover { color: var(--text); border-color: var(--faint); }
+.fxpick button.on { background: var(--text); color: var(--bg); border-color: transparent; font-weight: 600; }
+.fx input[type=range] { width: 170px; padding: 0; border: 0; background: none; accent-color: var(--accent); }
+.devgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; align-items: start; }
+.devgrid .card { margin: 0; }
+.card.dev .head { align-items: flex-start; }
+.rings { display: block; width: 100%; height: auto; margin: 4px 0 14px; }
+.ring-body { fill: #0a0c0d; stroke: var(--line); }
+.ring-hub { fill: var(--panel-2); }
+.ledbar { height: 14px; border-radius: 99px; overflow: hidden; margin: 4px 0 14px; background: var(--bg); }
+.ledbar i { display: block; height: 100%; }

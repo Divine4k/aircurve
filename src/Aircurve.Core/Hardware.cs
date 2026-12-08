@@ -10,7 +10,8 @@ public sealed record SensorInfo(
 /// <summary>Something whose speed can be set, such as a fan header or a pump.</summary>
 public sealed record ControlInfo(string Id, string Name, string Hardware, string HardwareType, string? RpmSensorId);
 
-public sealed record LightDeviceInfo(int Index, string Name, string Type, int LedCount);
+/// <summary>FrameLeds is how many LEDs can each show their own color; MaxFps is how often the device takes a new frame.</summary>
+public sealed record LightDeviceInfo(int Index, string Name, string Type, int LedCount, int FrameLeds = 1, int MaxFps = 10);
 
 /// <summary>Sensors and fan controls. On Windows: LibreHardwareMonitor plus Aircurve's own USB drivers.</summary>
 public interface IHardware : IDisposable
@@ -34,6 +35,8 @@ public interface ILighting : IDisposable
     void TryConnect();
     IReadOnlyList<LightDeviceInfo> Devices { get; }
     void SetColor(int deviceIndex, Rgb color);
+    /// <summary>One color per LED. Devices that show a single color use the first.</summary>
+    void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds) => SetColor(deviceIndex, leds.Length > 0 ? leds[0] : Rgb.Black);
 }
 
 /// <summary>One thing that shows one color, such as a Lian Li hub port or the Kraken pump head.</summary>
@@ -43,6 +46,10 @@ public interface ILightDevice
     string Type { get; }
     int LedCount { get; }
     void SetColor(Rgb color);
+    /// <summary>LEDs that can each show their own color. 1 means the whole device is one color.</summary>
+    int FrameLeds => 1;
+    int MaxFps => 10;
+    void SetLeds(ReadOnlySpan<Rgb> leds) => SetColor(leds.Length > 0 ? leds[0] : Rgb.Black);
 }
 
 /// <summary>A driver that finds light devices of one kind.</summary>
@@ -140,7 +147,7 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
     public Action<Exception>? OnError { get; set; }
     public bool Connected => _devices.Count > 0;
     public IReadOnlyList<LightDeviceInfo> Devices =>
-        _devices.Select((d, i) => new LightDeviceInfo(i, d.Name, d.Type, d.LedCount)).ToList();
+        _devices.Select((d, i) => new LightDeviceInfo(i, d.Name, d.Type, d.LedCount, Math.Max(1, d.FrameLeds), d.MaxFps)).ToList();
 
     public void TryConnect()
     {
@@ -156,6 +163,11 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
     public void SetColor(int deviceIndex, Rgb color)
     {
         if (deviceIndex >= 0 && deviceIndex < _devices.Count) _devices[deviceIndex].SetColor(color);
+    }
+
+    public void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds)
+    {
+        if (deviceIndex >= 0 && deviceIndex < _devices.Count) _devices[deviceIndex].SetLeds(leds);
     }
 
     /// <summary>Forget every device so the next TryConnect finds them again (after a USB error).</summary>

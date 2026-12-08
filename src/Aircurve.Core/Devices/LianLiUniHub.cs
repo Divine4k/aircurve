@@ -275,6 +275,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
 
     private void SetPortColor(int port, int fans, Rgb color)
     {
+        Span<Rgb> leds = stackalloc Rgb[Math.Min(fans, 4) * LedsPerFan];
+        leds.Fill(color);
+        SetPortLeds(port, leds);
+    }
+
+    private void SetPortLeds(int port, ReadOnlySpan<Rgb> leds)
+    {
         if (_dev == null) throw new InvalidOperationException("the Lian Li hub is not connected");
         try
         {
@@ -282,12 +289,12 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             var packet = new byte[2 + MaxLedsPerPort * 3];
             packet[0] = ReportId;
             packet[1] = (byte)(0x30 + port);
-            for (var led = 0; led < Math.Min(fans, 4) * LedsPerFan; led++)
+            for (var led = 0; led < Math.Min(leds.Length, MaxLedsPerPort); led++)
             {
                 // The hub wants red, blue, green.
-                packet[2 + led * 3] = color.R;
-                packet[3 + led * 3] = color.B;
-                packet[4 + led * 3] = color.G;
+                packet[2 + led * 3] = leds[led].R;
+                packet[3 + led * 3] = leds[led].B;
+                packet[4 + led * 3] = leds[led].G;
             }
             Send(packet, pauseMs: 5);
             // Static color, full brightness.
@@ -323,6 +330,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         public string Name => $"Lian Li UNI HUB port {port + 1}";
         public string Type => "Fans";
         public int LedCount => fans * LedsPerFan;
+        public int FrameLeds => Math.Min(fans, 4) * LedsPerFan;
+        public int MaxFps => 20;
         public void SetColor(Rgb color) => hub.SetPortColor(port, fans, color);
+        public void SetLeds(ReadOnlySpan<Rgb> leds) => hub.SetPortLeds(port, leds);
     }
 }

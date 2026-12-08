@@ -143,6 +143,8 @@ api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
         catch (Exception ex) { return Results.Problem(ex.Message); }
     }
 });
+// The colors being shown right now, LED by LED, for the live preview.
+api.MapGet("/lights", (ControlEngine e) => Results.Ok(e.Lights));
 api.MapGet("/update", (Updater u) => Results.Ok(u.Status));
 api.MapPost("/update/check", async (Updater u) => Results.Ok(await u.CheckAsync()));
 api.MapPost("/update/install", (Updater u) => u.StartInstall());

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace Aircurve.Core;
 
 public enum MixMode { Max, Min, Average }
-public enum LightMode { Static, Temperature, Off }
+public enum LightMode { Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet }
 
 public sealed class AircurveConfig
 {
@@ -129,6 +129,12 @@ public sealed class LightRule
     public string Color { get; set; } = "#3aa7ff";
     public string? Sensor { get; set; }
     public List<ColorStop> Gradient { get; set; } = new();
+    /// <summary>Palette for the flowing gradient effect.</summary>
+    public List<string> Colors { get; set; } = new();
+    /// <summary>0 is slow, 100 is fast.</summary>
+    public int Speed { get; set; } = 50;
+    public int Brightness { get; set; } = 100;
+    public bool Reverse { get; set; }
 
     public bool Matches(string deviceName) =>
         Device == "*" || deviceName.Contains(Device, StringComparison.OrdinalIgnoreCase);
@@ -187,7 +193,10 @@ public static class ConfigValidator
             errors.Add($"Default profile '{c.DefaultProfile}' does not exist.");
         foreach (var rule in c.Lighting.Concat(c.Profiles.Values.SelectMany(p => p.Lighting ?? new())))
         {
-            if (rule.Mode == LightMode.Static && !Rgb.TryParse(rule.Color, out _)) errors.Add($"Light color '{rule.Color}' is not valid.");
+            if (rule.Mode is LightMode.Static or LightMode.Breathing or LightMode.Comet && !Rgb.TryParse(rule.Color, out _)) errors.Add($"Light color '{rule.Color}' is not valid.");
+            if (rule.Mode == LightMode.Gradient && (rule.Colors.Count < 2 || rule.Colors.Any(x => !Rgb.TryParse(x, out _))))
+                errors.Add($"The gradient for '{rule.Device}' needs at least two valid colors.");
+            if (rule.Speed is < 0 or > 100 || rule.Brightness is < 0 or > 100) errors.Add($"Lighting for '{rule.Device}': speed and brightness go from 0 to 100.");
             if (rule.Mode == LightMode.Temperature)
             {
                 if (string.IsNullOrWhiteSpace(rule.Sensor)) errors.Add($"Temperature lighting for '{rule.Device}' needs a sensor.");

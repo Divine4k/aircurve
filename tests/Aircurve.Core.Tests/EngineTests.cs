@@ -276,6 +276,62 @@ public class ManualFanTests
     }
 }
 
+public class LightEffectTests
+{
+    private static Rgb[] Frame(LightRule rule, double t, int n)
+    {
+        var leds = new Rgb[n];
+        LightEffects.Render(rule, t, null, leds);
+        return leds;
+    }
+
+    [Fact]
+    public void Rainbow_spreads_colors_over_the_leds_and_moves()
+    {
+        var rule = new LightRule { Mode = LightMode.Rainbow, Speed = 50 };
+        var a = Frame(rule, 0, 16);
+        Assert.Equal(16, a.Distinct().Count());
+        Assert.NotEqual(a[0], Frame(rule, 1, 16)[0]);
+        // A one-color device still cycles.
+        Assert.NotEqual(Frame(rule, 0, 1)[0], Frame(rule, 1, 1)[0]);
+    }
+
+    [Fact]
+    public void Brightness_dims_and_breathing_never_goes_dark()
+    {
+        Assert.Equal(new Rgb(100, 50, 0), Frame(new LightRule { Mode = LightMode.Static, Color = "#c86400", Brightness = 50 }, 0, 1)[0]);
+        var breath = new LightRule { Mode = LightMode.Breathing, Color = "#ff0000" };
+        var period = LightEffects.Period(LightMode.Breathing, 50);
+        Assert.InRange(Frame(breath, 0, 1)[0].R, 1, 40);
+        Assert.Equal(255, Frame(breath, period / 2, 1)[0].R);
+    }
+
+    [Fact]
+    public void Comet_lights_only_part_of_the_loop()
+    {
+        var f = Frame(new LightRule { Mode = LightMode.Comet, Color = "#ffffff" }, 0.3, 48);
+        Assert.Contains(f, c => c.R > 200);
+        Assert.Contains(f, c => c == Rgb.Black);
+    }
+
+    [Fact]
+    public void Moving_effects_send_frames_between_control_ticks_at_the_devices_pace()
+    {
+        var hw = new FakeHardware();
+        var light = new SimulatedLighting();
+        var cfg = new AircurveConfig { Lighting = { new LightRule { Device = "port 1", Mode = LightMode.Rainbow } } };
+        var e = new ControlEngine(hw, light, new FakeProcesses(), () => cfg);
+        var t = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        e.Tick(t);
+        Assert.True(e.LightsAnimated);
+        var before = light.Frames;
+        for (var ms = 10; ms <= 500; ms += 10) e.TickLights(t.AddMilliseconds(ms));
+        // The simulated hub takes 20 frames a second.
+        Assert.InRange(light.Frames - before, 9, 11);
+        Assert.Equal(48, e.Lights[0].Leds!.Count);
+    }
+}
+
 public class StarterConfigTests
 {
     private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);

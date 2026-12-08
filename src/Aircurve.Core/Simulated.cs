@@ -98,12 +98,14 @@ public sealed class SimulatedLighting : ILighting
     public bool Connected { get; private set; }
     public IReadOnlyList<LightDeviceInfo> Devices { get; } =
     [
-        new(0, "Lian Li UNI HUB port 1", "Fans", 48),
-        new(1, "Lian Li UNI HUB port 2", "Fans", 48),
-        new(2, "Lian Li UNI HUB port 3", "Fans", 16),
+        new(0, "Lian Li UNI HUB port 1", "Fans", 48, 48, 20),
+        new(1, "Lian Li UNI HUB port 2", "Fans", 48, 48, 20),
+        new(2, "Lian Li UNI HUB port 3", "Fans", 16, 16, 20),
         new(3, "NZXT Kraken", "Cooler", 9),
     ];
     public void TryConnect() => Connected = true;
     public void SetColor(int deviceIndex, Rgb color) => Colors[deviceIndex] = color;
+    public int Frames { get; private set; }
+    public void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds) { Colors[deviceIndex] = leds[0]; Frames++; }
     public void Dispose() { }
 }
