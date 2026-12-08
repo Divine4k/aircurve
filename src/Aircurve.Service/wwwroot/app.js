@@ -159,7 +159,11 @@ function renderTabs() {
   $("tabs").replaceChildren(...TABS.map(([id, label]) =>
     h("button", { "aria-current": tab === id ? "page" : null, onclick: () => go(id) }, label)));
 }
-function go(id) { tab = id; location.hash = id; renderTabs(); render(); }
+function go(id) {
+  tab = id; location.hash = id; renderTabs(); render();
+  // Parts can show up after the app started, so look again when the Lighting tab opens.
+  if (id === "lighting") { usbInfo = null; loadHardware().then(() => { if (tab === "lighting") render(); }).catch(() => {}); }
+}
 
 function renderHeader() {
   if (!saved || !state) return;
@@ -907,7 +911,7 @@ function renderSettings() {
         h("thead", {}, h("tr", {}, h("th", {}, "Port"), h("th", {}, "Fans on it"), h("th", {}, "Follows motherboard"))),
         h("tbody", {}, [0, 1, 2, 3].map((p) => h("tr", {},
           h("td", {}, `Port ${p + 1}`),
-          h("td", {}, num(ll.fansPerPort[p], (v) => (ll.fansPerPort[p] = Math.max(0, Math.min(4, Math.round(v)))), { min: 0, max: 4, step: 1 })),
+          h("td", {}, num(ll.fansPerPort[p], (v) => (ll.fansPerPort[p] = Math.max(0, Math.min(6, Math.round(v)))), { min: 0, max: 6, step: 1 })),
           h("td", {}, h("input", { type: "checkbox", checked: ll.followMotherboard[p], onchange: (e) => { ll.followMotherboard[p] = e.target.checked; changed(); } }))))))),
     h("h2", {}, "Lighting"),
     h("div", { class: "panel" }, h("div", { class: "fields" },

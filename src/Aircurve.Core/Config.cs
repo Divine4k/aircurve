@@ -186,8 +186,8 @@ public static class ConfigValidator
                 if (!fanNames.Contains(fan)) errors.Add($"Profile '{pname}' names missing fan '{fan}'.");
                 if (!c.Curves.ContainsKey(curve)) errors.Add($"Profile '{pname}' uses missing curve '{curve}'.");
             }
-        if (c.Devices.LianLi.FansPerPort.Length != 4 || c.Devices.LianLi.FansPerPort.Any(n => n is < 0 or > 4))
-            errors.Add("Lian Li fansPerPort needs 4 numbers from 0 to 4.");
+        if (c.Devices.LianLi.FansPerPort.Length != 4 || c.Devices.LianLi.FansPerPort.Any(n => n is < 0 or > 6))
+            errors.Add("Lian Li fansPerPort needs 4 numbers from 0 to 6.");
         if (c.Devices.LianLi.FollowMotherboard.Length != 4) errors.Add("Lian Li followMotherboard needs 4 values.");
         if (c.DefaultProfile != "" && !c.Profiles.ContainsKey(c.DefaultProfile))
             errors.Add($"Default profile '{c.DefaultProfile}' does not exist.");

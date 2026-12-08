@@ -14,12 +14,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     public const int VendorId = 0x0CF2;
 
     /// <summary>One hub generation: its fan-mode command, how it counts speed, and where RPM sits in its report.</summary>
-    public sealed record Model(string Name, byte ModeCommand, float MinRpm, float MaxRpm, float RpmPerStep, int RpmOffset, bool Lighting);
+    public sealed record Model(string Name, byte ModeCommand, float MinRpm, float MaxRpm, float RpmPerStep, int RpmOffset, LightKind Lights, int MaxFans = 4);
+    public enum LightKind { None, Sl, V2 }
 
-    private static readonly Model Sl = new("UNI HUB SL", 0x31, 800, 1900, 19, 1, Lighting: true);
-    private static readonly Model Al = new("UNI HUB AL", 0x42, 800, 1900, 19, 1, Lighting: false);
-    private static readonly Model SlInfinity = new("UNI HUB SL-Infinity", 0x62, 200, 2100, 21, 1, Lighting: false);
-    private static readonly Model V2 = new("UNI HUB SL/AL V2", 0x62, 250, 2000, 20, 2, Lighting: false);
+    private static readonly Model Sl = new("UNI HUB SL", 0x31, 800, 1900, 19, 1, LightKind.Sl);
+    private static readonly Model Al = new("UNI HUB AL", 0x42, 800, 1900, 19, 1, LightKind.None);
+    private static readonly Model SlInfinity = new("UNI HUB SL-Infinity", 0x62, 200, 2100, 21, 1, LightKind.None);
+    private static readonly Model V2 = new("UNI HUB SL/AL V2", 0x62, 250, 2000, 20, 2, LightKind.V2, MaxFans: 6);
 
     /// <summary>Every UNI HUB by USB product id. 0x7750 is the first SL hub, 0xA100 the same after a firmware update.</summary>
     public static readonly IReadOnlyDictionary<int, Model> Models = new Dictionary<int, Model>
@@ -32,7 +33,6 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     public const string HardwareType = "FanHub";
     private const byte ReportId = 0xE0;
     private const int LedsPerFan = 16;
-    private const int MaxLedsPerPort = 64;
     /// <summary>Speed used when Aircurve lets go of a port, so fans never stay stuck on a slow speed.</summary>
     public const float ReleasePercent = 70;
     private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(10);
@@ -253,31 +253,58 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
 
     public IEnumerable<ILightDevice> Discover()
     {
-        // Lighting commands are only known for the SL hub so far.
-        if (_dev == null || !_model.Lighting) yield break;
+        // Lighting commands are known for the SL and the V2 hubs.
+        if (_dev == null || _model.Lights == LightKind.None) yield break;
         var cfg = settings();
         for (var port = 0; port < Ports; port++)
-            if (cfg.FansPerPort[port] > 0) yield return new PortLight(this, port, cfg.FansPerPort[port]);
+            if (cfg.FansPerPort[port] > 0) yield return new PortLight(this, port, Math.Min(cfg.FansPerPort[port], _model.MaxFans));
     }
 
     private void PrepareLights()
     {
         var cfg = settings();
-        // Hub controls the LEDs itself instead of copying the motherboard's ARGB header.
-        Send([ReportId, 0x10, 0x30, 0x00, 0x00, 0x00, 0x00], pauseMs: 20);
-        for (var port = 0; port < Ports; port++)
-            if (cfg.FansPerPort[port] > 0)
-                Send([ReportId, 0x10, 0x32, (byte)(0x10 * port + cfg.FansPerPort[port])], pauseMs: 5);
-        // Each port shows its own color (no merged effect across ports).
-        Send([ReportId, 0x10, 0x34], pauseMs: 5);
+        if (_model.Lights == LightKind.V2)
+        {
+            // Hub controls the LEDs itself instead of copying the motherboard's ARGB header.
+            Send([ReportId, 0x10, 0x61, 0x00, 0x00, 0x00, 0x00], pauseMs: 20);
+        }
+        else
+        {
+            Send([ReportId, 0x10, 0x30, 0x00, 0x00, 0x00, 0x00], pauseMs: 20);
+            for (var port = 0; port < Ports; port++)
+                if (cfg.FansPerPort[port] > 0)
+                    Send([ReportId, 0x10, 0x32, (byte)(0x10 * port + Math.Min(cfg.FansPerPort[port], _model.MaxFans))], pauseMs: 5);
+            // Each port shows its own color (no merged effect across ports).
+            Send([ReportId, 0x10, 0x34], pauseMs: 5);
+        }
         _lightsReady = true;
     }
 
     private void SetPortColor(int port, int fans, Rgb color)
     {
-        Span<Rgb> leds = stackalloc Rgb[Math.Min(fans, 4) * LedsPerFan];
+        Span<Rgb> leds = stackalloc Rgb[fans * LedsPerFan];
         leds.Fill(color);
         SetPortLeds(port, leds);
+    }
+
+    /// <summary>The color packet for one port: report id, port, then red, blue, green per LED.</summary>
+    public static byte[] ColorPacket(Model model, int port, ReadOnlySpan<Rgb> leds)
+    {
+        var max = model.MaxFans * LedsPerFan;
+        var packet = new byte[2 + max * 3];
+        packet[0] = ReportId;
+        packet[1] = (byte)(0x30 + port);
+        for (var led = 0; led < Math.Min(leds.Length, max); led++)
+        {
+            var c = leds[led];
+            // Lian Li's own limit for the V2 fans: near-white at full power overheats the LEDs.
+            var sum = c.R + c.G + c.B;
+            var k = model.Lights == LightKind.V2 && sum > 460 ? 460f / sum : 1f;
+            packet[2 + led * 3] = (byte)(c.R * k);
+            packet[3 + led * 3] = (byte)(c.B * k);
+            packet[4 + led * 3] = (byte)(c.G * k);
+        }
+        return packet;
     }
 
     private void SetPortLeds(int port, ReadOnlySpan<Rgb> leds)
@@ -286,17 +313,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try
         {
             if (!_lightsReady) PrepareLights();
-            var packet = new byte[2 + MaxLedsPerPort * 3];
-            packet[0] = ReportId;
-            packet[1] = (byte)(0x30 + port);
-            for (var led = 0; led < Math.Min(leds.Length, MaxLedsPerPort); led++)
+            if (_model.Lights == LightKind.V2)
             {
-                // The hub wants red, blue, green.
-                packet[2 + led * 3] = leds[led].R;
-                packet[3 + led * 3] = leds[led].B;
-                packet[4 + led * 3] = leds[led].G;
+                // The V2 hub is told how many fans the colors are for before every frame.
+                var fans = Math.Clamp((leds.Length + LedsPerFan - 1) / LedsPerFan, 1, _model.MaxFans);
+                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 5);
             }
-            Send(packet, pauseMs: 5);
+            Send(ColorPacket(_model, port, leds), pauseMs: 5);
             // Static color, full brightness.
             Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: 5);
         }
@@ -330,7 +353,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         public string Name => $"Lian Li UNI HUB port {port + 1}";
         public string Type => "Fans";
         public int LedCount => fans * LedsPerFan;
-        public int FrameLeds => Math.Min(fans, 4) * LedsPerFan;
+        public int FrameLeds => fans * LedsPerFan;
         public int MaxFps => 20;
         public void SetColor(Rgb color) => hub.SetPortColor(port, fans, color);
         public void SetLeds(ReadOnlySpan<Rgb> leds) => hub.SetPortLeds(port, leds);

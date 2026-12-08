@@ -145,7 +145,19 @@ public class DeviceTests
         hid.Written.Clear();
         hub.SetControl("/lianli/unihub/0/control/0", 100);
         Assert.Equal(new byte[] { 0xE0, 0x20, 0x00, 100 }, hid.Written.Single());   // 2000 rpm / 20
-        Assert.Empty(hub.Discover());                                     // lighting not known for V2 yet
+
+        hid.Written.Clear();
+        var light = hub.Discover().Single();
+        Assert.Equal(32, light.FrameLeds);
+        var leds = new Rgb[32];
+        leds[0] = new Rgb(10, 20, 30);
+        leds[1] = new Rgb(255, 255, 255);
+        light.SetLeds(leds);
+        Assert.Equal("E0-10-61-00-00-00-00", BitConverter.ToString(hid.Written[0]));   // hub drives its own LEDs
+        Assert.Equal("E0-10-60-02", BitConverter.ToString(hid.Written[1]));            // port 1, two fans
+        Assert.Equal(2 + 96 * 3, hid.Written[2].Length);
+        Assert.Equal(new byte[] { 0xE0, 0x30, 10, 30, 20, 153, 153, 153 }, hid.Written[2][..8]);   // red, blue, green; white is limited
+        Assert.Equal("E0-10-01-02-00-00", BitConverter.ToString(hid.Written[3]));
     }
 
     [Fact]
