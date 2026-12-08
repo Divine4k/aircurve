@@ -1,0 +1,194 @@
+using System.Drawing.Drawing2D;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace Aircurve.Desktop;
+
+/// <summary>
+/// The tray icon and dashboard window. Fan control itself runs in the Aircurve Windows service,
+/// so closing this app never stops your fans being controlled.
+/// </summary>
+internal static class Program
+{
+    public const string ServiceUrl = "http://127.0.0.1:47600/";
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        using var single = new Mutex(true, "Aircurve.Desktop", out var first);
+        if (!first) return;
+        ApplicationConfiguration.Initialize();
+        Application.Run(new TrayContext(openWindow: !args.Contains("--tray")));
+    }
+}
+
+internal sealed class TrayContext : ApplicationContext
+{
+    private readonly HttpClient _http = new() { BaseAddress = new Uri(Program.ServiceUrl), Timeout = TimeSpan.FromSeconds(3) };
+    private readonly NotifyIcon _tray;
+    private readonly ToolStripMenuItem _profiles = new("Profile");
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
+    private DashboardForm? _window;
+
+    public TrayContext(bool openWindow)
+    {
+        _http.DefaultRequestHeaders.Add("X-Aircurve", "1");
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Open Aircurve", null, (_, _) => ShowWindow());
+        menu.Items.Add(_profiles);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Quit (fans stay controlled)", null, (_, _) => Quit());
+        menu.Opening += async (_, _) => await LoadProfilesAsync();
+
+        _tray = new NotifyIcon { Icon = Icons.Make(Color.FromArgb(0, 208, 200)), Text = "Aircurve", Visible = true, ContextMenuStrip = menu };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
+        _timer.Tick += async (_, _) => await RefreshAsync();
+        _timer.Start();
+        if (openWindow) ShowWindow();
+    }
+
+    private void ShowWindow()
+    {
+        if (_window == null || _window.IsDisposed) _window = new DashboardForm();
+        _window.Show();
+        if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
+        _window.Activate();
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await _http.GetStringAsync("api/state"));
+            var root = doc.RootElement;
+            var mixes = root.GetProperty("mixes").EnumerateObject()
+                .Where(p => p.Value.ValueKind == JsonValueKind.Number)
+                .Select(p => (p.Name, Value: p.Value.GetSingle())).ToList();
+            var profile = root.GetProperty("activeProfile").GetString();
+            var emergency = root.GetProperty("emergency").GetBoolean();
+            var parts = mixes.Where(m => m.Name is "CPU" or "GPU" or "Liquid").Select(m => $"{m.Name} {m.Value:0}°");
+            var tip = $"{string.Join("  ", parts)}\n{(emergency ? "EMERGENCY" : profile)}";
+            _tray.Text = tip.Length > 63 ? tip[..63] : tip;
+            var hottest = mixes.Count > 0 ? mixes.Max(m => m.Value) : 40;
+            SetIcon(emergency ? Color.FromArgb(255, 42, 26) : Icons.Heat(hottest));
+        }
+        catch
+        {
+            _tray.Text = "Aircurve: service not running";
+            SetIcon(Color.Gray);
+        }
+    }
+
+    private Color _iconColor;
+    private void SetIcon(Color c)
+    {
+        if (c == _iconColor) return;
+        _iconColor = c;
+        var old = _tray.Icon;
+        _tray.Icon = Icons.Make(c);
+        old?.Dispose();
+    }
+
+    private async Task LoadProfilesAsync()
+    {
+        _profiles.DropDownItems.Clear();
+        try
+        {
+            using var cfg = JsonDocument.Parse(await _http.GetStringAsync("api/config"));
+            using var st = JsonDocument.Parse(await _http.GetStringAsync("api/state"));
+            var manual = st.RootElement.GetProperty("manualProfile").GetString();
+            AddProfileItem("Auto", null, manual == null);
+            foreach (var p in cfg.RootElement.GetProperty("profiles").EnumerateObject())
+                AddProfileItem(p.Name, p.Name, manual == p.Name);
+        }
+        catch { _profiles.DropDownItems.Add(new ToolStripMenuItem("Service not running") { Enabled = false }); }
+    }
+
+    private void AddProfileItem(string label, string? name, bool on)
+    {
+        var item = new ToolStripMenuItem(label) { Checked = on };
+        item.Click += async (_, _) => await _http.PostAsJsonAsync("api/profile", new { name });
+        _profiles.DropDownItems.Add(item);
+    }
+
+    private void Quit()
+    {
+        _tray.Visible = false;
+        _window?.Close();
+        ExitThread();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _tray.Dispose(); _timer.Dispose(); _http.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class DashboardForm : Form
+{
+    public DashboardForm()
+    {
+        Text = "Aircurve";
+        Width = 1320; Height = 900;
+        MinimumSize = new Size(760, 520);
+        BackColor = Color.FromArgb(13, 15, 17);
+        StartPosition = FormStartPosition.CenterScreen;
+        Icon = Icons.Make(Color.FromArgb(0, 208, 200));
+        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
+        Controls.Add(web);
+        Load += async (_, _) =>
+        {
+            var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
+                null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aircurve", "WebView2"));
+            await web.EnsureCoreWebView2Async(env);
+            web.CoreWebView2.Settings.AreDevToolsEnabled = true;
+            web.CoreWebView2.Navigate(Program.ServiceUrl);
+        };
+    }
+}
+
+internal static class Icons
+{
+    private static readonly (float t, Color c)[] Stops =
+    {
+        (35, Color.FromArgb(47, 107, 255)), (50, Color.FromArgb(0, 208, 200)),
+        (65, Color.FromArgb(255, 176, 0)), (80, Color.FromArgb(255, 42, 26)),
+    };
+
+    public static Color Heat(float t)
+    {
+        if (t <= Stops[0].t) return Stops[0].c;
+        for (var i = 1; i < Stops.Length; i++)
+            if (t <= Stops[i].t)
+            {
+                var (t0, a) = Stops[i - 1];
+                var (t1, b) = Stops[i];
+                var f = (t - t0) / (t1 - t0);
+                return Color.FromArgb((int)(a.R + (b.R - a.R) * f), (int)(a.G + (b.G - a.G) * f), (int)(a.B + (b.B - a.B) * f));
+            }
+        return Stops[^1].c;
+    }
+
+    /// <summary>Draws the aircurve mark (one rising curve) in the given color.</summary>
+    public static Icon Make(Color color)
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using var pen = new Pen(color, 5) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawBezier(pen, 4, 27, 13, 27, 14, 7, 28, 5);
+        }
+        var handle = bmp.GetHicon();
+        using var tmp = Icon.FromHandle(handle);
+        var icon = (Icon)tmp.Clone();
+        DestroyIcon(handle);
+        return icon;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr handle);
+}

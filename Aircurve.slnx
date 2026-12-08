@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Aircurve.Core/Aircurve.Core.csproj" />
+    <Project Path="src/Aircurve.Desktop/Aircurve.Desktop.csproj" />
+    <Project Path="src/Aircurve.Service/Aircurve.Service.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Aircurve.Core.Tests/Aircurve.Core.Tests.csproj" />
+  </Folder>
+</Solution>

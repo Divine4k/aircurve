@@ -1,0 +1,247 @@
+using Aircurve.Core;
+using Xunit;
+
+namespace Aircurve.Core.Tests;
+
+internal sealed class FakeHardware : IHardware
+{
+    public Dictionary<string, float?> Values { get; } = new();
+    public Dictionary<string, float> Set { get; } = new();
+    public HashSet<string> Released { get; } = new();
+    public IReadOnlyList<SensorInfo> Sensors => [];
+    public IReadOnlyList<ControlInfo> Controls => [];
+    public void Open() { }
+    public void Update() { }
+    public float? Read(string id) => Values.TryGetValue(id, out var v) ? v : null;
+    public void SetControl(string id, float p) { Set[id] = p; Released.Remove(id); }
+    public void ReleaseControl(string id) { Set.Remove(id); Released.Add(id); }
+    public void Dispose() { }
+}
+
+internal sealed class FakeProcesses : IProcessSource
+{
+    public HashSet<string> Names { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlySet<string> RunningProcessNames() => Names;
+}
+
+public class EngineTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static AircurveConfig Config() => new()
+    {
+        EmergencyTemperature = 90,
+        EmergencySensors = { "cpu" },
+        Mixes = { ["hot"] = new SensorMix { Sources = { "cpu", "gpu" }, Mode = MixMode.Max } },
+        Curves =
+        {
+            ["c"] = new FanCurve { Sensor = "hot", Points = { new(30, 20), new(70, 100) }, Hysteresis = 3, RampUpPerSecond = 100, RampDownPerSecond = 10 },
+            ["quiet"] = new FanCurve { Sensor = "hot", Points = { new(30, 20), new(90, 40) }, RampUpPerSecond = 100, RampDownPerSecond = 100 },
+        },
+        Fans = { new FanConfig { Name = "front", Control = "ctl", Curve = "c", MinPercent = 25 } },
+        Profiles =
+        {
+            ["Normal"] = new Profile(),
+            ["Silent"] = new Profile { FanCurves = { ["front"] = "quiet" } },
+            ["Game"] = new Profile { FanCurves = { ["front"] = "c" }, Processes = { "game.exe" }, Priority = 5 },
+        },
+        DefaultProfile = "Normal",
+    };
+
+    private static (ControlEngine, FakeHardware, FakeProcesses, AircurveConfig) Make()
+    {
+        var hw = new FakeHardware();
+        hw.Values["cpu"] = 50; hw.Values["gpu"] = 40;
+        var procs = new FakeProcesses();
+        var cfg = Config();
+        return (new ControlEngine(hw, null, procs, () => cfg), hw, procs, cfg);
+    }
+
+    [Fact]
+    public void Curve_interpolates_and_clamps()
+    {
+        var c = new FanCurve { Points = { new(60, 80), new(40, 40) } };
+        Assert.Equal(40, c.Evaluate(10));
+        Assert.Equal(60, c.Evaluate(50));
+        Assert.Equal(80, c.Evaluate(99));
+    }
+
+    [Fact]
+    public void Uses_hottest_source_of_mix()
+    {
+        var (e, hw, _, _) = Make();
+        hw.Values["gpu"] = 70;
+        e.Tick(T0);
+        Assert.Equal(100, hw.Set["ctl"]);
+    }
+
+    [Fact]
+    public void Missing_sensor_goes_to_full_speed_immediately()
+    {
+        var (e, hw, _, _) = Make();
+        e.Tick(T0);
+        Assert.Equal(60, hw.Set["ctl"], 3);
+        hw.Values.Remove("gpu");
+        e.Tick(T0.AddSeconds(1));
+        Assert.Equal(100, hw.Set["ctl"]);
+        Assert.NotNull(e.State!.Fans[0].Problem);
+    }
+
+    [Fact]
+    public void NaN_counts_as_missing()
+    {
+        var (e, hw, _, _) = Make();
+        hw.Values["cpu"] = float.NaN;
+        e.Tick(T0);
+        Assert.Equal(100, hw.Set["ctl"]);
+    }
+
+    [Fact]
+    public void Slows_down_gradually_and_respects_hysteresis()
+    {
+        var (e, hw, _, _) = Make();
+        e.Tick(T0);                        // 50°C → 60%
+        hw.Values["cpu"] = 48;             // within 3° hysteresis: no change
+        e.Tick(T0.AddSeconds(1));
+        Assert.Equal(60, hw.Set["ctl"], 3);
+        hw.Values["cpu"] = 30;             // target 25% (min), ramp down 10%/s
+        e.Tick(T0.AddSeconds(2));
+        Assert.Equal(50, hw.Set["ctl"], 3);
+        e.Tick(T0.AddSeconds(3));
+        Assert.Equal(40, hw.Set["ctl"], 3);
+    }
+
+    [Fact]
+    public void Min_percent_is_enforced()
+    {
+        var (e, hw, _, _) = Make();
+        hw.Values["cpu"] = 20; hw.Values["gpu"] = 20;
+        e.Tick(T0);
+        Assert.Equal(25, hw.Set["ctl"]);
+    }
+
+    [Fact]
+    public void Emergency_overrides_and_releases_with_margin()
+    {
+        var (e, hw, _, _) = Make();
+        hw.Values["cpu"] = 91;
+        e.Tick(T0);
+        Assert.True(e.State!.Emergency);
+        Assert.Equal(100, hw.Set["ctl"]);
+        hw.Values["cpu"] = 87;             // still within 5° release band
+        e.Tick(T0.AddSeconds(1));
+        Assert.True(e.State!.Emergency);
+        hw.Values["cpu"] = 80;
+        e.Tick(T0.AddSeconds(2));
+        Assert.False(e.State!.Emergency);
+    }
+
+    [Fact]
+    public void Process_switches_profile_and_manual_wins()
+    {
+        var (e, _, procs, _) = Make();
+        e.Tick(T0);
+        Assert.Equal("Normal", e.State!.ActiveProfile);
+        procs.Names.Add("Game");
+        e.Tick(T0.AddSeconds(5));
+        Assert.Equal("Game", e.State!.ActiveProfile);
+        e.ManualProfile = "Silent";
+        e.Tick(T0.AddSeconds(6));
+        Assert.Equal("Silent", e.State!.ActiveProfile);
+        Assert.Equal("quiet", e.State!.Fans[0].Curve);
+    }
+
+    [Fact]
+    public void ReleaseAll_hands_back_controls()
+    {
+        var (e, hw, _, _) = Make();
+        e.Tick(T0);
+        e.ReleaseAll();
+        Assert.Contains("ctl", hw.Released);
+    }
+
+    [Fact]
+    public void Removed_fan_is_released()
+    {
+        var (e, hw, _, cfg) = Make();
+        e.Tick(T0);
+        cfg.Fans.Clear();
+        e.Tick(T0.AddSeconds(1));
+        Assert.Contains("ctl", hw.Released);
+    }
+
+    [Fact]
+    public void Lighting_follows_temperature_and_only_sends_changes()
+    {
+        var hw = new FakeHardware();
+        hw.Values["cpu"] = 40;
+        var light = new SimulatedLighting();
+        var cfg = new AircurveConfig
+        {
+            Lighting =
+            {
+                new LightRule { Device = "kraken", Mode = LightMode.Static, Color = "#00ff00" },
+                new LightRule { Device = "*", Mode = LightMode.Temperature, Sensor = "cpu", Gradient = { new(30, "#0000ff"), new(50, "#ff0000") } },
+            },
+        };
+        var e = new ControlEngine(hw, light, new FakeProcesses(), () => cfg);
+        e.Tick(T0);
+        Assert.Equal(new Rgb(128, 0, 128), light.Colors[0]);
+        Assert.Equal(new Rgb(0, 255, 0), light.Colors[1]);
+        light.Colors.Clear();
+        e.Tick(T0.AddSeconds(1));
+        Assert.Empty(light.Colors);
+    }
+
+    [Fact]
+    public void Gradient_without_reading_shows_hottest_color()
+    {
+        var rule = new LightRule { Gradient = { new(30, "#0000ff"), new(80, "#ff0000") } };
+        Assert.Equal(new Rgb(255, 0, 0), ControlEngine.GradientColor(rule, null));
+    }
+
+    [Fact]
+    public async Task Calibration_finds_stop_and_start()
+    {
+        var hw = new SimulatedHardware();
+        hw.Open();
+        var cfg = new AircurveConfig();
+        var e = new ControlEngine(hw, null, new FakeProcesses(), () => cfg);
+        var cal = new Calibrator(e, (_, _) => { hw.Update(); return Task.CompletedTask; });
+        var fan = new FanConfig { Name = "sys", Control = "/lpc/nct6687d/0/control/2", RpmSensor = "/lpc/nct6687d/0/fan/2" };
+        var r = await cal.RunAsync(fan, ct: TestContext.Current.CancellationToken);
+        Assert.True(r.MaxRpm > 1000);
+        Assert.Equal(20, r.StopPercent);
+        Assert.Equal(25, r.StartPercent);
+        Calibrator.Apply(fan, r);
+        Assert.Equal(30, fan.MinPercent);
+    }
+
+    [Fact]
+    public void Starter_config_is_valid_and_finds_pump()
+    {
+        var hw = new SimulatedHardware();
+        hw.Open();
+        var cfg = StarterConfig.Create(hw.Sensors, hw.Controls);
+        Assert.Empty(ConfigValidator.Validate(cfg));
+        Assert.Equal("Pump", cfg.Fans.Single(f => f.Control.Contains("krakenx3")).Curve);
+        Assert.Equal("Balanced", cfg.Fans.Single(f => f.Name.StartsWith("Pump Fan")).Curve);
+        Assert.Contains("Liquid", cfg.Mixes.Keys);
+
+        // Survives a JSON round trip.
+        var again = ConfigJson.Deserialize(ConfigJson.Serialize(cfg));
+        Assert.Equal(cfg.Fans.Count, again.Fans.Count);
+        Assert.Equal(LightMode.Temperature, again.Lighting[0].Mode);
+    }
+
+    [Fact]
+    public void Validator_catches_broken_references()
+    {
+        var cfg = Config();
+        cfg.Fans[0].Curve = "nope";
+        cfg.DefaultProfile = "missing";
+        var errors = ConfigValidator.Validate(cfg);
+        Assert.Contains(errors, x => x.Contains("nope"));
+        Assert.Contains(errors, x => x.Contains("missing"));
+    }
+}

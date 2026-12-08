@@ -1,0 +1,201 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Aircurve.Core;
+
+public enum MixMode { Max, Min, Average }
+public enum LightMode { Static, Temperature, Off }
+
+public sealed class AircurveConfig
+{
+    public int PollIntervalMs { get; set; } = 1000;
+    /// <summary>Any emergency sensor at or above this sends every fan to 100%.</summary>
+    public float EmergencyTemperature { get; set; } = 90;
+    public List<string> EmergencySensors { get; set; } = new();
+    /// <summary>Named virtual sensors built from one or more real sensors.</summary>
+    public Dictionary<string, SensorMix> Mixes { get; set; } = new();
+    public Dictionary<string, FanCurve> Curves { get; set; } = new();
+    public List<FanConfig> Fans { get; set; } = new();
+    public List<LightRule> Lighting { get; set; } = new();
+    public Dictionary<string, Profile> Profiles { get; set; } = new();
+    public string DefaultProfile { get; set; } = "";
+    public OpenRgbConfig OpenRgb { get; set; } = new();
+}
+
+public sealed class SensorMix
+{
+    public List<string> Sources { get; set; } = new();
+    public MixMode Mode { get; set; } = MixMode.Max;
+}
+
+public sealed class FanCurve
+{
+    /// <summary>A mix name or a raw sensor id.</summary>
+    public string Sensor { get; set; } = "";
+    public List<CurvePoint> Points { get; set; } = new();
+    /// <summary>Degrees the temperature must fall before the fan slows down.</summary>
+    public float Hysteresis { get; set; } = 2;
+    public float RampUpPerSecond { get; set; } = 25;
+    public float RampDownPerSecond { get; set; } = 6;
+
+    public float Evaluate(float temperature)
+    {
+        if (Points.Count == 0) return 100;
+        var pts = Points.OrderBy(p => p.Temperature).ToList();
+        if (temperature <= pts[0].Temperature) return pts[0].Percent;
+        for (var i = 1; i < pts.Count; i++)
+        {
+            var (a, b) = (pts[i - 1], pts[i]);
+            if (temperature <= b.Temperature)
+            {
+                var span = b.Temperature - a.Temperature;
+                if (span <= 0) return b.Percent;
+                return a.Percent + (b.Percent - a.Percent) * (temperature - a.Temperature) / span;
+            }
+        }
+        return pts[^1].Percent;
+    }
+}
+
+public sealed record CurvePoint(float Temperature, float Percent);
+
+public sealed class FanConfig
+{
+    public string Name { get; set; } = "";
+    public string Control { get; set; } = "";
+    public string? RpmSensor { get; set; }
+    /// <summary>Curve used when the active profile names none for this fan.</summary>
+    public string Curve { get; set; } = "";
+    public float MinPercent { get; set; } = 20;
+    public float MaxPercent { get; set; } = 100;
+    /// <summary>Lets the fan stop fully when the curve asks for less than MinPercent.</summary>
+    public bool AllowStop { get; set; }
+    /// <summary>Kick used for two seconds when a stopped fan starts again.</summary>
+    public float? StartPercent { get; set; }
+    public float? MaxRpm { get; set; }
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class Profile
+{
+    /// <summary>Fan name to curve name.</summary>
+    public Dictionary<string, string> FanCurves { get; set; } = new();
+    /// <summary>Process names (no .exe) that switch this profile on automatically.</summary>
+    public List<string> Processes { get; set; } = new();
+    public int Priority { get; set; }
+    /// <summary>Replaces the global lighting rules while this profile is active.</summary>
+    public List<LightRule>? Lighting { get; set; }
+}
+
+public sealed class LightRule
+{
+    /// <summary>Part of the device name, or "*" for every device.</summary>
+    public string Device { get; set; } = "*";
+    public LightMode Mode { get; set; } = LightMode.Static;
+    public string Color { get; set; } = "#3aa7ff";
+    public string? Sensor { get; set; }
+    public List<ColorStop> Gradient { get; set; } = new();
+
+    public bool Matches(string deviceName) =>
+        Device == "*" || deviceName.Contains(Device, StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed record ColorStop(float Temperature, string Color);
+
+public sealed class OpenRgbConfig
+{
+    public bool Enabled { get; set; } = true;
+    public string Host { get; set; } = "127.0.0.1";
+    public int Port { get; set; } = 6742;
+}
+
+public static class ConfigJson
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
+    public static string Serialize(AircurveConfig c) => JsonSerializer.Serialize(c, Options);
+    public static AircurveConfig Deserialize(string json) =>
+        JsonSerializer.Deserialize<AircurveConfig>(json, Options) ?? new AircurveConfig();
+}
+
+public static class ConfigValidator
+{
+    public static List<string> Validate(AircurveConfig c)
+    {
+        var errors = new List<string>();
+        if (c.PollIntervalMs is < 250 or > 10_000) errors.Add("pollIntervalMs must be between 250 and 10000.");
+        foreach (var (name, curve) in c.Curves)
+        {
+            if (string.IsNullOrWhiteSpace(curve.Sensor)) errors.Add($"Curve '{name}' has no sensor.");
+            if (curve.Points.Count == 0) errors.Add($"Curve '{name}' has no points.");
+            if (curve.Points.Any(p => p.Percent is < 0 or > 100)) errors.Add($"Curve '{name}' has a point outside 0-100%.");
+            if (curve.Hysteresis < 0 || curve.RampUpPerSecond <= 0 || curve.RampDownPerSecond <= 0)
+                errors.Add($"Curve '{name}' needs a positive ramp and a hysteresis of 0 or more.");
+        }
+        var fanNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in c.Fans)
+        {
+            if (string.IsNullOrWhiteSpace(f.Name)) errors.Add("Every fan needs a name.");
+            else if (!fanNames.Add(f.Name)) errors.Add($"Two fans are named '{f.Name}'.");
+            if (string.IsNullOrWhiteSpace(f.Control)) errors.Add($"Fan '{f.Name}' has no control.");
+            if (!c.Curves.ContainsKey(f.Curve)) errors.Add($"Fan '{f.Name}' uses missing curve '{f.Curve}'.");
+            if (f.MinPercent < 0 || f.MaxPercent > 100 || f.MinPercent > f.MaxPercent)
+                errors.Add($"Fan '{f.Name}' needs 0 <= min <= max <= 100.");
+        }
+        foreach (var (pname, p) in c.Profiles)
+            foreach (var (fan, curve) in p.FanCurves)
+            {
+                if (!fanNames.Contains(fan)) errors.Add($"Profile '{pname}' names missing fan '{fan}'.");
+                if (!c.Curves.ContainsKey(curve)) errors.Add($"Profile '{pname}' uses missing curve '{curve}'.");
+            }
+        if (c.DefaultProfile != "" && !c.Profiles.ContainsKey(c.DefaultProfile))
+            errors.Add($"Default profile '{c.DefaultProfile}' does not exist.");
+        foreach (var rule in c.Lighting.Concat(c.Profiles.Values.SelectMany(p => p.Lighting ?? new())))
+        {
+            if (rule.Mode == LightMode.Static && !Rgb.TryParse(rule.Color, out _)) errors.Add($"Light color '{rule.Color}' is not valid.");
+            if (rule.Mode == LightMode.Temperature)
+            {
+                if (string.IsNullOrWhiteSpace(rule.Sensor)) errors.Add($"Temperature lighting for '{rule.Device}' needs a sensor.");
+                if (rule.Gradient.Count == 0 || rule.Gradient.Any(s => !Rgb.TryParse(s.Color, out _)))
+                    errors.Add($"Temperature lighting for '{rule.Device}' needs valid gradient colors.");
+            }
+        }
+        return errors;
+    }
+}
+
+/// <summary>Loads and saves the config file; keeps a copy of the last good one.</summary>
+public sealed class ConfigStore(string path)
+{
+    private readonly object _gate = new();
+    private AircurveConfig _current = new();
+
+    public string Path { get; } = path;
+    public bool Exists => File.Exists(Path);
+
+    public AircurveConfig Current { get { lock (_gate) return _current; } }
+
+    public event Action<AircurveConfig>? Changed;
+
+    public AircurveConfig Load()
+    {
+        var cfg = ConfigJson.Deserialize(File.ReadAllText(Path));
+        lock (_gate) _current = cfg;
+        return cfg;
+    }
+
+    public void Save(AircurveConfig cfg)
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!);
+        if (File.Exists(Path)) File.Copy(Path, Path + ".bak", overwrite: true);
+        var tmp = Path + ".tmp";
+        File.WriteAllText(tmp, ConfigJson.Serialize(cfg));
+        File.Move(tmp, Path, overwrite: true);
+        lock (_gate) _current = cfg;
+        Changed?.Invoke(cfg);
+    }
+}
