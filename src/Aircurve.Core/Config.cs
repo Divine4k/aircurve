@@ -48,6 +48,8 @@ public sealed class DeviceSettings
     public bool KrakenLighting { get; set; } = true;
     /// <summary>MSI Mystic Light writes to the board's lighting chip. Off until turned on.</summary>
     public bool MsiLighting { get; set; }
+    /// <summary>Which JRAINBOW header the fan hub's lighting cable is on: 1, 2 or 3. 0 sends to all three.</summary>
+    public int MsiHeader { get; set; }
     /// <summary>Lighting on an MSI GeForce card, through the NVIDIA driver. Nothing is saved to the card.</summary>
     public bool GpuLighting { get; set; } = true;
     /// <summary>Lighting on Corsair RGB memory, over the motherboard's memory bus.</summary>
@@ -61,6 +63,11 @@ public sealed class LianLiSettings
     public int[] FansPerPort { get; set; } = [4, 4, 4, 4];
     /// <summary>Ports that follow the motherboard's fan header instead of Aircurve.</summary>
     public bool[] FollowMotherboard { get; set; } = [false, false, false, false];
+    /// <summary>
+    /// The hub copies the lighting signal from its cable to a motherboard RGB header, and Aircurve
+    /// sends the fans' colors through the motherboard. For hubs that are too slow to animate over USB.
+    /// </summary>
+    public bool LightsThroughMotherboard { get; set; }
 }
 
 public sealed class SensorMix

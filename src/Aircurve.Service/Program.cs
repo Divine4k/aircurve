@@ -62,7 +62,10 @@ else
         return new ProviderLighting([
             sp.GetRequiredService<LianLiUniHub>(),
             new KrakenX3Lights(bus, () => store.Current.Devices.KrakenLighting, Info),
-            new MsiMysticLight(bus, () => store.Current.Devices.MsiLighting, Info),
+            new MsiMysticLight(bus, () => store.Current.Devices.MsiLighting || FansThroughBoard(), Info,
+                () => FansThroughBoard()
+                    ? new MsiMysticLight.FanStrip(Math.Max(1, store.Current.Devices.LianLi.FansPerPort.Max()) * 16, store.Current.Devices.MsiHeader)
+                    : null),
             sp.GetRequiredService<MsiGpuLights>(),
             sp.GetRequiredService<CorsairRamLights>(),
         ]) { OnError = e => log.LogWarning("Lighting: {Message}", e.Message) };
@@ -184,6 +187,8 @@ api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));
 
 app.Run();
+
+bool FansThroughBoard() => store.Current.Devices.LianLi is { Enabled: true, LightsThroughMotherboard: true };
 
 string? GetArg(string name)
 {

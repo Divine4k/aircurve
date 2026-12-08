@@ -754,7 +754,7 @@ function lightInfo(index) {
   const l = state?.lights.find((x) => x.index === index);
   if (!l) return "";
   if (l.onDevice) return "The fan hub plays this effect itself, which is what makes it smooth. It keeps its own time, so it can drift from other parts.";
-  if (MOVING.has(l.mode)) return /lian li/i.test(l.device)
+  if (MOVING.has(l.mode)) return /lian li uni hub/i.test(l.device)
     ? "The hub has no built-in version of this effect, so Aircurve sends it color by color. This hub can only take that slowly, so it looks steppy."
     : "Drawn by Aircurve, in step with the other parts it draws.";
   return "";
@@ -772,6 +772,24 @@ function renderLighting() {
     h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below.")),
     everything ? effectEditor(everything)
       : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"));
+
+  // Where the fans' colors travel: over the hub's USB (its built-in effects only look smooth),
+  // or through a motherboard RGB header that the hub copies (any effect, drawn by Aircurve).
+  const ll = draft.devices.lianLi;
+  const route = (on) => { ll.lightsThroughMotherboard = on; changed(); render(); };
+  const fanRoute = h("div", { class: "card" },
+    h("div", { class: "head", style: "align-items:center" },
+      h("div", { style: "min-width:0" }, h("strong", {}, "Fan lights"),
+        h("div", { class: "hint", style: "margin:2px 0 0" }, ll.lightsThroughMotherboard
+          ? "Aircurve sends the fans' colors through the motherboard and the hub copies them. Needs the hub's lighting cable plugged into a JRAINBOW header on the motherboard. All fan groups show the same pattern."
+          : "The hub lights the fans. Its built-in effects are smooth; anything else looks steppy.")),
+      h("div", { class: "seg", style: "margin-left:auto" },
+        h("button", { class: ll.lightsThroughMotherboard ? "" : "on", onclick: () => route(false) }, "From the hub"),
+        h("button", { class: ll.lightsThroughMotherboard ? "on" : "", onclick: () => route(true) }, "Through the motherboard"))),
+    ll.lightsThroughMotherboard ? h("div", { class: "fields", style: "margin-top:12px" },
+      field("Motherboard header the hub's cable is on", select(
+        [["0", "Not sure (send to all three)"], ["1", "JRAINBOW1"], ["2", "JRAINBOW2"], ["3", "JRAINBOW3"]],
+        String(draft.devices.msiHeader ?? 0), (v) => { draft.devices.msiHeader = +v; }))) : null);
 
   const cards = hardware.lights.map((d) => {
     const own = ownRule(d);
@@ -805,7 +823,7 @@ function renderLighting() {
 
   mount(...[
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
-    h("h2", {}, "Effect"), all,
+    h("h2", {}, "Effect"), all, fanRoute,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
     h("h2", {}, "Not lit by Aircurve yet"),

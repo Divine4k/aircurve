@@ -275,6 +275,67 @@ public class DeviceTests
     }
 
     [Fact]
+    public void Msi_lights_fans_one_led_at_a_time_through_its_headers()
+    {
+        var hid = new FakeHid { FeatureReport = new byte[185] };
+        hid.FeatureReport[0] = 0x52;
+        hid.Present.Add(new HidCandidate("m", 0x1462, 0x7D32, "MYSTIC LIGHT", 0, 0, 725, [0x52, 0x53]));
+        var header = 2;
+        var msi = new MsiMysticLight(hid, () => true, fanStrip: () => new MsiMysticLight.FanStrip(48, header), sleep: _ => { });
+        var lights = msi.Discover().ToList();
+        Assert.Equal(["Fans", "Motherboard"], lights.Select(l => l.Type));
+        Assert.Equal(48, lights[0].FrameLeds);
+
+        var frame = new Rgb[48];
+        frame[0] = new Rgb(1, 2, 3);
+        frame[47] = new Rgb(7, 8, 9);
+        lights[0].SetLeds(frame);
+        // First the switch to per-LED mode (never saved), then one packet for the chosen header.
+        Assert.Equal(2, hid.Features.Count);
+        Assert.Equal(185, hid.Features[0].Length);
+        Assert.Equal(0x25, hid.Features[0][42]);
+        Assert.Equal(0, hid.Features[0][184]);
+        var p = hid.Features[1];
+        Assert.Equal(725, p.Length);
+        Assert.Equal(new byte[] { 0x53, 0x25, 4, 1, 0, 1, 2, 3 }, p[..8]);
+        Assert.Equal(new byte[] { 7, 8, 9 }, p[(5 + 47 * 3)..(8 + 47 * 3)]);
+
+        // Not knowing the header sends the same colors to all three.
+        header = 0;
+        hid.Features.Clear();
+        msi.Discover().First().SetLeds(frame);
+        Assert.Equal(["4-0", "4-1", "5-0"], hid.Features.Select(f => $"{f[2]}-{f[3]}"));
+
+        // The board's own LED rides in its own packet, only when its color changes.
+        hid.Features.Clear();
+        lights[1].SetColor(new Rgb(5, 5, 5));
+        lights[1].SetColor(new Rgb(5, 5, 5));
+        Assert.Equal(new byte[] { 0x53, 0x25, 6, 0, 0, 5, 5, 5, 5, 5, 5 }, hid.Features.Single()[..11]);
+    }
+
+    [Fact]
+    public void V2_hub_copies_the_motherboard_signal_when_asked_and_offers_no_lights()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(new HidCandidate("v2", 0x0CF2, 0xA103, "LianLi-UNI FAN-SL V2", 353, 65, 0, [0xE0]));
+        var cfg = new LianLiSettings { FansPerPort = [3, 0, 0, 1], LightsThroughMotherboard = true };
+        var hub = new LianLiUniHub(hid, () => cfg, sleep: _ => { });
+        hub.Open();
+        hid.Written.Clear();
+        hub.Update();
+        hub.Update();
+        Assert.Single(hid.Written, w => BitConverter.ToString(w, 0, 4) == "E0-10-61-01");
+        Assert.Empty(hub.Discover());
+
+        cfg.LightsThroughMotherboard = false;
+        hub.Update();
+        var light = hub.Discover().First();
+        hid.Written.Clear();
+        light.SetLeds(new Rgb[48]);
+        Assert.Equal("E0-10-61-00", BitConverter.ToString(hid.Written[0], 0, 4));
+    }
+
+    [Fact]
     public void Composite_routes_each_id_to_its_owner_and_survives_a_failing_part()
     {
         var a = new FakeHardware();

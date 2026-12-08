@@ -71,6 +71,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     private readonly float?[] _duty = new float?[Ports];
     private readonly bool[] _manual = new bool[Ports];
     private bool _lightsReady;
+    private bool _copiesMotherboard;
     private string _layout = "";
     private Model _model = Sl;
     private int _rpmFailures;
@@ -118,6 +119,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             _rpmRetryAt = DateTimeOffset.MinValue;
             Status = $"Connected: {_model.Name} ({pick.Product}).";
             _lightsReady = false;
+            _copiesMotherboard = false;
             Array.Clear(_duty);
             Array.Clear(_manual);
             log?.Invoke($"Lian Li UNI HUB found ({pick.Product}, product id {pick.ProductId:X4}).");
@@ -168,6 +170,14 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try
         {
             if (LayoutKey(cfg) != _layout) { ApplyLayout(cfg); _lightsReady = false; }
+            if (_model.Lights == LightKind.V2 && cfg.LightsThroughMotherboard != _copiesMotherboard)
+            {
+                // 1: the fans show whatever arrives on the hub's cable from a motherboard RGB header.
+                // 0 (sent again by PrepareLights) puts the hub back in charge.
+                if (cfg.LightsThroughMotherboard) Send([ReportId, 0x10, 0x61, 0x01, 0x00, 0x00, 0x00], pauseMs: 20);
+                _copiesMotherboard = cfg.LightsThroughMotherboard;
+                _lightsReady = false;
+            }
         }
         catch (Exception e)
         {
@@ -298,6 +308,8 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         // Lighting commands are known for the SL and the V2 hubs.
         if (_dev == null || _model.Lights == LightKind.None) yield break;
         var cfg = settings();
+        // The motherboard lights the fans in this mode, so the hub offers nothing to light.
+        if (cfg.LightsThroughMotherboard && _model.Lights == LightKind.V2) yield break;
         for (var port = 0; port < Ports; port++)
             if (cfg.FansPerPort[port] > 0) yield return new PortLight(this, port, Math.Min(cfg.FansPerPort[port], _model.MaxFans));
     }
