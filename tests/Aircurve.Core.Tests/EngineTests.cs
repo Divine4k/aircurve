@@ -226,7 +226,8 @@ public class EngineTests
         Assert.Empty(ConfigValidator.Validate(cfg));
         Assert.Equal("Pump Balanced", cfg.Fans.Single(f => f.Control.Contains("krakenx3")).Curve);
         Assert.Equal("Case Balanced", cfg.Fans.Single(f => f.Name.StartsWith("Pump Fan")).Curve);
-        Assert.Equal("Cooler Balanced", cfg.Fans.Single(f => f.Name == "Lian Li port 1").Curve);
+        Assert.Equal("Cooler Balanced", cfg.Fans.Single(f => f.Name == "Lian Li port 3").Curve);
+        Assert.Equal("Case Balanced", cfg.Fans.Single(f => f.Name == "Lian Li port 1").Curve);
         Assert.Contains("Liquid", cfg.Mixes.Keys);
         // Each mode has its own set of curves, and the case curves are mixes of two others.
         foreach (var mode in StarterConfig.Modes)
@@ -258,6 +259,29 @@ public class EngineTests
         Assert.DoesNotContain("Quiet", cfg.Curves.Keys);
         Assert.Equal("Mine", cfg.Profiles["Night"].FanCurves[cfg.Fans[0].Name]);
         Assert.False(StarterConfig.Upgrade(cfg, hw.Sensors, hw.Controls));
+    }
+
+    [Fact]
+    public void Version_4_configs_get_the_radiator_moved_to_port_3_without_losing_own_choices()
+    {
+        var hw = new SimulatedHardware();
+        hw.Open();
+        var cfg = StarterConfig.Create(hw.Sensors, hw.Controls);
+        var (one, two, three) = (cfg.Fans.Single(f => f.Name == "Lian Li port 1"), cfg.Fans.Single(f => f.Name == "Lian Li port 2"), cfg.Fans.Single(f => f.Name == "Lian Li port 3"));
+        // As version 4 left it: port 1 on the cooler curves, port 3 on the case curves, and one renamed fan.
+        cfg.Version = 4;
+        one.Curve = "Cooler Balanced"; three.Curve = "Case Balanced";
+        foreach (var mode in StarterConfig.Modes) { cfg.Profiles[mode].FanCurves[one.Name] = $"Cooler {mode}"; cfg.Profiles[mode].FanCurves[three.Name] = $"Case {mode}"; }
+        cfg.Profiles["Silent"].FanCurves[two.Name] = "Pump Silent";      // the user's own odd choice
+        cfg.Curves["Cooler Silent"].Points[0] = new(30, 11);             // the user's own edit
+        Assert.True(StarterConfig.Upgrade(cfg, hw.Sensors, hw.Controls));
+        Assert.Empty(ConfigValidator.Validate(cfg));
+        Assert.Equal("Cooler Balanced", three.Curve);
+        Assert.Equal("Case Balanced", one.Curve);
+        Assert.Equal("Cooler Gaming", cfg.Profiles["Gaming"].FanCurves[three.Name]);
+        Assert.Equal("Case Silent", cfg.Profiles["Silent"].FanCurves[one.Name]);
+        Assert.Equal("Pump Silent", cfg.Profiles["Silent"].FanCurves[two.Name]);
+        Assert.Equal(11, cfg.Curves["Cooler Silent"].Points[0].Percent);
     }
 
     [Fact]

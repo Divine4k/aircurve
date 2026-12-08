@@ -51,7 +51,10 @@ public static class StarterConfig
         return c;
     }
 
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
+
+    /// <summary>The hub port whose fans sit on the radiator. Divine confirmed port 3 on the PC this was built for.</summary>
+    public const int RadiatorPort = 3;
 
     public static readonly string[] Modes = ["Silent", "Balanced", "Gaming"];
 
@@ -107,15 +110,15 @@ public static class StarterConfig
             c.Curves[$"Pump {mode}"] = pumpCurve;
         }
 
-        // Which kind of curve each fan gets. The first hub port and the CPU fan header are taken to be the
-        // radiator; every other fan answers to both the cooler and the graphics card.
+        // Which kind of curve each fan gets. Hub port 3 (the two fans on this PC's radiator) and the CPU fan
+        // header are the radiator; every other fan answers to both the cooler and the graphics card.
         string Kind(FanConfig fan)
         {
             var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
             if (ctl != null && IsPump(ctl)) return "Pump";
             // The card's own fans only care about the card.
             if (ctl != null && gpu && ctl.HardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase)) return "GPU";
-            if (ctl is { HardwareType: "FanHub" } && ctl.Name.EndsWith(" 1")) return "Cooler";
+            if (ctl is { HardwareType: "FanHub" } && ctl.Name.EndsWith($" {RadiatorPort}")) return "Cooler";
             if (ctl != null && ctl.Name.Equals("CPU Fan", StringComparison.OrdinalIgnoreCase)) return "Cooler";
             return "Case";
         }
@@ -160,7 +163,24 @@ public static class StarterConfig
                 if (ctl != null && LeaveAlone(ctl, sensors)) fan.Enabled = false;
             }
         // Version 3 brought the tuned curves and profiles, version 4 smoothing and the load trigger.
-        ApplyTuned(c, controls, sensors);
+        if (c.Version < 4) ApplyTuned(c, controls, sensors);
+        else
+        {
+            // Version 5: the radiator turned out to be on hub port 3, not port 1. Only the choices the tuned
+            // setup made are swapped; anything the user picked themselves stays.
+            foreach (var fan in c.Fans)
+            {
+                var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
+                if (ctl is not { HardwareType: "FanHub" }) continue;
+                var (from, to) = ctl.Name.EndsWith($" {RadiatorPort}") ? ("Case", "Cooler") : ctl.Name.EndsWith(" 1") ? ("Cooler", "Case") : ("", "");
+                if (from == "") continue;
+                string Swap(string curve) =>
+                    curve.StartsWith(from + " ") && Modes.Contains(curve[(from.Length + 1)..]) && c.Curves.ContainsKey(to + curve[from.Length..]) ? to + curve[from.Length..] : curve;
+                fan.Curve = Swap(fan.Curve);
+                foreach (var p in c.Profiles.Values)
+                    if (p.FanCurves.TryGetValue(fan.Name, out var curve)) p.FanCurves[fan.Name] = Swap(curve);
+            }
+        }
         c.Version = CurrentVersion;
         return true;
     }
