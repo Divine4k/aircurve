@@ -338,14 +338,16 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 if (rule == null) continue;
                 var moving = LightEffects.Animated(rule.Mode);
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
-                var across = rule.Across == LightSpread.Build && LightEffects.Spatial(rule.Mode);
-                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame,
+                // Patterns and sweeps depend on where each LED sits in the case, which only Aircurve knows.
+                var scene = rule.Mode == LightMode.Scene;
+                var across = scene || (rule.Across == LightSpread.Build && LightEffects.Spatial(rule.Mode));
+                if (scene) LightScenes.Render(rule, seconds, Placed(cfg, dev).Positions, frame);
+                else LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame,
                     across ? AlongBuild(cfg, dev, rule.Direction) : default);
 
                 // A part that has the effect built in plays it itself: real hardware showed that is the only
                 // way the fan hub looks smooth. Every other part is drawn from here, frame by frame, on one clock.
                 var onDevice = false;
-                // A sweep across the case depends on where each LED is, which only Aircurve knows.
                 if (moving && !across)
                 {
                     var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
@@ -407,17 +409,27 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         _lights = result;
     }
 
+    private readonly Dictionary<int, (string Key, Vec3[] Positions)> _placed = new();
     private readonly Dictionary<int, (string Key, double[] Along)> _along = new();
 
-    /// <summary>How far along a sweep each LED of a device sits, from where the part was placed in the layout.</summary>
-    private double[] AlongBuild(AircurveConfig cfg, LightDeviceInfo dev, LightDirection direction)
+    /// <summary>Where each LED of a device sits in the case, from where the part was placed in the layout.</summary>
+    private (string Key, Vec3[] Positions) Placed(AircurveConfig cfg, LightDeviceInfo dev)
     {
         var part = cfg.Layout.FirstOrDefault(p => p.Device.Length > 0 && dev.Name.Contains(p.Device, StringComparison.OrdinalIgnoreCase))
             ?? LightLayout.Default(dev.Name, dev.Type, lighting!.Devices.Count(d => d.Type == dev.Type && d.Index < dev.Index));
         var leds = Math.Max(1, dev.FrameLeds);
-        var key = $"{dev.Name}|{leds}|{direction}|{part.X:0.###}|{part.Y:0.###}|{part.Z:0.###}|{part.Facing}|{part.Along}|{part.Flip}";
+        var key = $"{dev.Name}|{leds}|{part.X:0.###}|{part.Y:0.###}|{part.Z:0.###}|{part.Facing}|{part.Along}|{part.Flip}|{part.Count}";
+        if (_placed.TryGetValue(dev.Index, out var known) && known.Key == key) return known;
+        return _placed[dev.Index] = (key, LightLayout.Positions(part, dev.Type, leds));
+    }
+
+    /// <summary>How far along a sweep each LED of a device sits.</summary>
+    private double[] AlongBuild(AircurveConfig cfg, LightDeviceInfo dev, LightDirection direction)
+    {
+        var placed = Placed(cfg, dev);
+        var key = $"{placed.Key}|{direction}";
         if (_along.TryGetValue(dev.Index, out var known) && known.Key == key) return known.Along;
-        var along = LightLayout.Along(LightLayout.Positions(part, dev.Type, leds), direction);
+        var along = LightLayout.Along(placed.Positions, direction);
         _along[dev.Index] = (key, along);
         return along;
     }

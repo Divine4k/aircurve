@@ -1,31 +1,35 @@
 "use strict";
-// The 3D layout view on the Lighting page: a case you can turn, with every lit part placed where
-// it really sits. Positions follow the same rules as the service (LightLayout.cs), so what moves
+// The 3D view on the Lighting page: a case you can turn, with every lit part placed where it
+// really sits. Positions follow the same rules as the service (LightLayout.cs), so what moves
 // across the picture is what moves across the PC. Plain canvas, no libraries.
 
-const LAYOUT = { ledsPerFan: 16, fanSpacing: 0.17, fanRadius: 0.07, ledSpacing: 0.022 };
-// The case is wider than it is deep; positions stay 0..1 on every axis and are stretched when drawn.
-const CASE = { w: 1.3, h: 1.15, d: 0.62 };
-const UNIT = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+// Sizes are in case lengths (a mid tower is about 45 cm long), as in LightLayout.cs.
+const LAYOUT = { ledsPerFan: 16, fanSpacing: 0.267, fanRadius: 0.105, ledSpacing: 0.027 };
+const EXT = { x: 1, y: 1.04, z: 0.49 };
+// One case length along an axis, as a share of that axis.
+const UNIT = { x: [1 / EXT.x, 0, 0], y: [0, 1 / EXT.y, 0], z: [0, 0, 1 / EXT.z] };
+const AXIS = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
 
 function layoutDefault(dev, nth) {
   const at = (x, y, z, facing, along) => ({ device: dev.name, x, y, z, facing, along, flip: false, count: 0 });
   switch (dev.type) {
-    case "Fans": return at(0.5, 0.93 - 0.2 * nth, 0.5, "y", "x");
-    case "Cooler": return at(0.42, 0.68, 0.55, "z", "x");
-    case "Graphics card": return at(0.45, 0.38, 0.6, "z", "x");
-    case "Memory": return at(0.6 + 0.04 * nth, 0.68, 0.5, "z", "y");
-    default: return at(0.3, 0.55, 0.3, "z", "x");
+    case "Fans": return at(0.5, 0.95 - 0.2 * nth, 0.5, "y", "x");
+    case "Cooler": return at(0.42, 0.7, 0.4, "z", "x");
+    case "Graphics card": return at(0.42, 0.4, 0.45, "z", "x");
+    case "Memory": return at(0.6 + 0.035 * nth, 0.7, 0.3, "z", "y");
+    default: return at(0.25, 0.55, 0.12, "z", "x");
   }
 }
 const layoutRowAxis = (p) => (p.along !== p.facing ? p.along : p.facing === "x" ? "y" : "x");
+const layoutThirdAxis = (p) => "xyz".replace(p.facing, "").replace(layoutRowAxis(p), "");
 
 function layoutPositions(part, type, leds) {
   leds = Math.max(1, leds);
-  const row = layoutRowAxis(part), u = UNIT[row], out = [];
+  const u = UNIT[layoutRowAxis(part)], out = [];
   if (type === "Fans" && leds >= LAYOUT.ledsPerFan) {
-    const v = UNIT["xyz".replace(part.facing, "").replace(row, "")];
-    const fans = Math.ceil(leds / LAYOUT.ledsPerFan);
+    const v = UNIT[layoutThirdAxis(part)];
+    // The row is centered on the fans this group really has; a longer strip carries on past its end.
+    const fans = part.count > 0 ? part.count : Math.ceil(leds / LAYOUT.ledsPerFan);
     for (let i = 0; i < leds; i++) {
       let fan = Math.floor(i / LAYOUT.ledsPerFan);
       if (part.flip) fan = fans - 1 - fan;
@@ -52,6 +56,25 @@ function layoutAlong(positions, direction) {
 }
 
 const layoutMatches = (p, dev) => p.device && dev.name.toLowerCase().includes(p.device.toLowerCase());
+const isBoardFans = (dev) => dev.type === "Fans" && /through the motherboard/i.test(dev.name);
+
+// Fans lit through the motherboard are one strip that every fan group shows. The view still needs
+// every group, so the first time they get one placement per hub port with fans on it.
+function layoutSeedFans() {
+  draft.layout ??= [];
+  for (const dev of hardware.lights) {
+    if (!isBoardFans(dev) || draft.layout.some((p) => layoutMatches(p, dev))) continue;
+    const spots = [
+      { x: 0.5, y: 0.95, z: 0.5, facing: "y", along: "x" },   // top
+      { x: 0.5, y: 0.06, z: 0.5, facing: "y", along: "x" },   // bottom
+      { x: 0.9, y: 0.55, z: 0.5, facing: "x", along: "y" },   // side
+      { x: 0.05, y: 0.72, z: 0.5, facing: "x", along: "y" },  // rear
+    ];
+    const counts = (draft.devices.lianLi.fansPerPort ?? []).filter((n) => n > 0);
+    (counts.length ? counts : [3]).slice(0, 4).forEach((count, i) =>
+      draft.layout.push({ device: dev.name, ...spots[i], flip: false, count }));
+  }
+}
 
 // The placement that decides a device's colors: the first saved one, or a default spot.
 function layoutPartFor(dev) {
@@ -63,45 +86,108 @@ function layoutPartFor(dev) {
 
 // How far along a sweep each LED of a device sits, for a rule that runs across the build.
 function layoutAlongFor(dev, rule) {
-  if (!rule || rule.across !== "build" || !["rainbow", "gradient", "comet"].includes(rule.mode)) return null;
+  if (!dev || !rule || rule.across !== "build" || !["rainbow", "gradient", "comet"].includes(rule.mode)) return null;
   return layoutAlong(layoutPositions(layoutPartFor(dev), dev.type, Math.max(1, dev.frameLeds ?? 1)), rule.direction ?? "leftToRight");
 }
 
+// ---------- patterns: the service draws the canvas, the dashboard only reads colors off it ----------
+const sceneCanvases = new Map();   // rule key -> { w, h, data, at, busy }
+const sceneKey = (r) => JSON.stringify([r.scene, r.colors, r.speed, r.brightness]);
+function sceneCanvas(rule) {
+  const key = sceneKey(rule);
+  let c = sceneCanvases.get(key);
+  if (!c) { c = { at: 0, busy: false }; sceneCanvases.set(key, c); if (sceneCanvases.size > 6) sceneCanvases.delete(sceneCanvases.keys().next().value); }
+  const now = performance.now();
+  if (!c.busy && now - c.at > 60) {
+    c.busy = true; c.at = now;
+    api.send("POST", "scene/canvas", { scene: rule.scene, colors: rule.colors ?? [], speed: rule.speed ?? 50, brightness: rule.brightness ?? 100, mode: "scene" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (j) { c.w = j.w; c.h = j.h; c.data = Uint8Array.from(atob(j.data), (ch) => ch.charCodeAt(0)); } })
+      .catch(() => {}).finally(() => { c.busy = false; });
+  }
+  return c.data ? c : null;
+}
+function sceneColor(c, x, y) {
+  const i = Math.max(0, Math.min(c.w - 1, Math.floor(x * c.w))), j = Math.max(0, Math.min(c.h - 1, Math.floor(y * c.h)));
+  const o = (j * c.w + i) * 3;
+  return [c.data[o], c.data[o + 1], c.data[o + 2]];
+}
+
+// The colors a device shows right now for a rule: one per LED.
+function layoutFrame(dev, rule, seconds) {
+  const n = Math.max(1, dev?.frameLeds ?? 1);
+  if (!rule) return [[40, 44, 48]];
+  if (rule.mode === "scene") {
+    const c = sceneCanvas(rule);
+    if (!c || !dev) return [[20, 22, 24]];
+    return layoutPositions(layoutPartFor(dev), dev.type, n).map(([x, y]) => sceneColor(c, x, y));
+  }
+  return renderEffect(rule, seconds, n, layoutAlongFor(dev, rule));
+}
+
 // ---------- the view ----------
-const view3d = { yaw: -0.55, pitch: 0.28, selected: null, canvas: null, controls: null, items: [], ruleFor: null, drag: null };
+const view3d = { yaw: -0.5, pitch: 0.22, selected: null, canvas: null, controls: null, items: [], ruleFor: null, drag: null, backdrop: null };
 
 // Everything drawn: one item per device, plus one per extra group that mirrors a device.
 function layoutItems() {
+  layoutSeedFans();
   const items = [];
   for (const dev of hardware.lights) {
     const saved = (draft.layout ?? []).filter((p) => layoutMatches(p, dev));
-    const leds = Math.max(1, dev.frameLeds ?? 1);
-    items.push({ dev, part: saved[0] ?? layoutPartFor(dev), saved: !!saved[0], leds, copy: false });
-    for (const part of saved.slice(1))
-      items.push({ dev, part, saved: true, copy: true, leds: dev.type === "Fans" && part.count > 0 ? Math.min(leds, part.count * LAYOUT.ledsPerFan) : leds });
+    const all = Math.max(1, dev.frameLeds ?? 1);
+    const shown = (part) => (dev.type === "Fans" && part.count > 0 ? Math.min(all, part.count * LAYOUT.ledsPerFan) : all);
+    const first = saved[0] ?? layoutPartFor(dev);
+    items.push({ dev, part: first, saved: !!saved[0], leds: shown(first), copy: false });
+    for (const part of saved.slice(1)) items.push({ dev, part, saved: true, copy: true, leds: shown(part) });
   }
   return items;
 }
 
-// Lights to draw for a part. One-color parts get a few dots in the shape of the part.
-function layoutDots(item) {
-  const { dev, part, leds } = item;
-  if (leds > 1) return layoutPositions(part, dev.type, leds);
-  const row = UNIT[layoutRowAxis(part)], third = UNIT["xyz".replace(part.facing, "").replace(layoutRowAxis(part), "")];
-  const at = (a, b) => [part.x + row[0] * a + third[0] * b, part.y + row[1] * a + third[1] * b, part.z + row[2] * a + third[2] * b];
-  if (dev.type === "Cooler") return Array.from({ length: 14 }, (_, i) => at(Math.cos((i / 14) * 2 * Math.PI) * 0.065, Math.sin((i / 14) * 2 * Math.PI) * 0.065));
-  if (dev.type === "Graphics card") return Array.from({ length: 12 }, (_, i) => at((i - 5.5) * 0.035, 0));
-  if (dev.type === "Memory") return Array.from({ length: 8 }, (_, i) => at((i - 3.5) * 0.022, 0));
-  return [at(-0.03, 0), at(0, 0), at(0.03, 0)];
+// A point on a part: a along its row, b across it, c toward the way it faces (all in case lengths).
+function partPoint(part, a, b, c) {
+  const u = UNIT[layoutRowAxis(part)], v = UNIT[layoutThirdAxis(part)], w = UNIT[part.facing];
+  return [part.x + u[0] * a + v[0] * b + w[0] * c, part.y + u[1] * a + v[1] * b + w[1] * c, part.z + u[2] * a + v[2] * b + w[2] * c];
 }
 
+// Real sizes, as half lengths in case lengths: along the row, across, and toward the facing side.
+function partSolids(item) {
+  const { dev, leds } = item;
+  if (dev.type === "Fans") {
+    const fans = Math.max(1, Math.ceil(leds / LAYOUT.ledsPerFan));
+    return Array.from({ length: fans }, (_, f) => ({ at: [(f - (fans - 1) / 2) * LAYOUT.fanSpacing, 0, 0], half: [0.131, 0.131, 0.028], color: [50, 56, 64], fan: true }));
+  }
+  if (dev.type === "Cooler") return [{ at: [0, 0, 0], half: [0.085, 0.085, 0.055], color: [46, 52, 60], ring: 0.062 }];
+  if (dev.type === "Graphics card") return [{ at: [0, 0, 0], half: [0.34, 0.06, 0.15], color: [48, 54, 62] }];
+  if (dev.type === "Memory") return [{ at: [0, 0, 0], half: [0.148, 0.009, 0.05], color: [52, 58, 66] }];
+  return [{ at: [0, 0, 0], half: [0.07, 0.035, 0.01], color: [48, 54, 62] }];
+}
+
+// Lights to draw for a part. One-color parts get a few dots where the part really glows.
+function layoutDots(item) {
+  const { dev, part, leds } = item;
+  if (dev.type === "Fans") return layoutPositions(part, dev.type, leds);
+  if (leds > 1) return Array.from({ length: leds }, (_, i) => partPoint(part, (i - (leds - 1) / 2) * LAYOUT.ledSpacing * (part.flip ? -1 : 1), 0, 0.052));
+  if (dev.type === "Cooler") return Array.from({ length: 18 }, (_, i) => partPoint(part, Math.cos((i / 18) * 2 * Math.PI) * 0.062, Math.sin((i / 18) * 2 * Math.PI) * 0.062, 0.057));
+  if (dev.type === "Graphics card") return Array.from({ length: 16 }, (_, i) => partPoint(part, (i - 7.5) * 0.04, 0.02, 0.152));
+  return [partPoint(part, -0.04, 0, 0.012), partPoint(part, 0, 0, 0.012), partPoint(part, 0.04, 0, 0.012)];
+}
+
+function camera() {
+  return { cy: Math.cos(view3d.yaw), sy: Math.sin(view3d.yaw), cp: Math.cos(view3d.pitch), sp: Math.sin(view3d.pitch) };
+}
 function project(p, cv) {
-  const x = (p[0] - 0.5) * CASE.w, y = (p[1] - 0.5) * CASE.h, z = (p[2] - 0.5) * CASE.d;
-  const cy = Math.cos(view3d.yaw), sy = Math.sin(view3d.yaw), cp = Math.cos(view3d.pitch), sp = Math.sin(view3d.pitch);
+  const k = 1.22, x = (p[0] - 0.5) * EXT.x * k, y = (p[1] - 0.5) * EXT.y * k, z = (p[2] - 0.5) * EXT.z * k;
+  const { cy, sy, cp, sp } = camera();
   const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
   const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-  const s = 3.4 / (3.4 - z2), scale = Math.min(cv.w / 2.1, cv.h / 1.75);
-  return [cv.w / 2 + x1 * s * scale, cv.h / 2 - y2 * s * scale, z2, s * scale];
+  const s = 3.4 / (3.4 - z2), scale = Math.min(cv.w / 2.05, cv.h / 1.72);
+  return [cv.w / 2 + x1 * s * scale, cv.h / 2 - y2 * s * scale, z2, s * scale * k];
+}
+// How much a surface pointing along a case direction faces the viewer (above 0: visible).
+function facingViewer(n) {
+  const { cy, sy, cp, sp } = camera();
+  const z1 = -n[0] * sy + n[2] * cy;
+  return n[1] * sp + z1 * cp;
 }
 
 function paintLayout(seconds) {
@@ -113,75 +199,110 @@ function paintLayout(seconds) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, hgt);
   const P = (p) => project(p, cv);
-  const line = (a, b) => { const [x1, y1] = P(a), [x2, y2] = P(b); g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
-  const poly = (points, close) => { g.beginPath(); points.forEach((p, i) => { const [x, y] = P(p); if (i) g.lineTo(x, y); else g.moveTo(x, y); }); if (close) g.closePath(); };
+  const path = (points) => { g.beginPath(); points.forEach((p, i) => { const [x, y] = P(p); if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.closePath(); };
+  // Layers keep the order right: the case's inside walls, then the pattern on the far wall, then the parts.
+  const faces = [];
+  let layer = 0;
+  const face = (pts, color, alpha, normal, stroke) => {
+    const lit = normal ? facingViewer(normal) : 1;
+    if (normal && lit <= 0) return;
+    const shade = normal ? 0.62 + 0.38 * lit + (normal[1] > 0 ? 0.12 : 0) : 1;
+    faces.push({ pts, layer, z: pts.reduce((sum, p) => sum + P(p)[2], 0) / pts.length, fill: `rgba(${color.map((c) => Math.round(Math.min(255, c * shade))).join(",")},${alpha})`, stroke });
+  };
 
-  // The case: floor, edges, and the glass side a little brighter.
-  g.lineWidth = 1;
-  poly([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], true); g.fillStyle = "rgba(255,255,255,0.035)"; g.fill();
-  g.strokeStyle = "rgba(255,255,255,0.13)";
-  for (const a of [0, 1]) for (const b of [0, 1]) { line([0, a, b], [1, a, b]); line([a, 0, b], [a, 1, b]); line([a, b, 0], [a, b, 1]); }
-  poly([[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], true); g.strokeStyle = "rgba(0,208,200,0.35)"; g.stroke();
-  const [gx, gy] = P([0.5, 0, 1]);
-  g.fillStyle = "rgba(138,145,151,0.9)"; g.font = "11px system-ui, sans-serif"; g.textAlign = "center";
-  g.fillText("glass side", gx, gy + 14);
+  // The case: steel panels on five sides, open toward the glass.
+  const panel = [19, 22, 25];
+  face([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], panel, 0.95, [0, 1, 0], "rgba(255,255,255,0.08)");
+  face([[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]], panel, 0.5, [0, -1, 0], "rgba(255,255,255,0.08)");
+  face([[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]], panel, 0.6, [1, 0, 0], "rgba(255,255,255,0.08)");
+  face([[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]], panel, 0.6, [-1, 0, 0], "rgba(255,255,255,0.08)");
+  face([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [15, 17, 20], 0.97, [0, 0, 1], "rgba(255,255,255,0.08)");
+  // The motherboard on the far wall, for a sense of where things go.
+  // A pattern is shown on the far wall, like a screen the parts copy their colors from.
+  const whole = view3d.backdrop?.();
+  const screen = whole?.mode === "scene" ? sceneCanvas(whole) : null;
+  if (!screen) face([[0.1, 0.2, 0.03], [0.78, 0.2, 0.03], [0.78, 0.94, 0.03], [0.1, 0.94, 0.03]], [24, 28, 33], 1, [0, 0, 1], "rgba(255,255,255,0.07)");
+  if (screen && facingViewer([0, 0, 1]) > 0) {
+    const step = 2;
+    for (let j = 0; j < screen.h; j += step) for (let i = 0; i < screen.w; i += step) {
+      const [r, gr, b] = sceneColor(screen, (i + 1) / screen.w, (j + 1) / screen.h);
+      const x0 = i / screen.w, x1 = Math.min(1, (i + step) / screen.w), y0 = j / screen.h, y1 = Math.min(1, (j + step) / screen.h);
+      // Just in front of the wall it is painted on, behind everything else.
+      faces.push({ pts: [[x0, y0, 0.01], [x1, y0, 0.01], [x1, y1, 0.01], [x0, y1, 0.01]], layer: 1, z: 0, fill: `rgba(${r},${gr},${b},0.8)` });
+    }
+  }
 
+  layer = 2;
   const items = (view3d.items = layoutItems());
-  const dots = [];
-  const frames = new Map();
+  const dots = [], outlines = [], frames = new Map();
   for (const item of items) {
     const { dev, part } = item, sel = view3d.selected === part;
     // Colors come from the device's main placement; mirrored groups show the same lights.
-    if (!frames.has(dev.index)) {
-      const rule = view3d.ruleFor?.(dev);
-      frames.set(dev.index, rule ? renderEffect(rule, seconds, Math.max(1, dev.frameLeds ?? 1), layoutAlongFor(dev, rule)) : [[40, 44, 48]]);
-    }
+    if (!frames.has(dev.index)) frames.set(dev.index, layoutFrame(dev, view3d.ruleFor?.(dev), seconds));
     const frame = frames.get(dev.index);
-    // Outline of the part.
-    g.strokeStyle = sel ? "rgba(0,208,200,0.95)" : "rgba(255,255,255,0.22)";
-    g.lineWidth = sel ? 1.6 : 1;
-    const row = UNIT[layoutRowAxis(part)], third = UNIT["xyz".replace(part.facing, "").replace(layoutRowAxis(part), "")];
-    const at = (a, b) => [part.x + row[0] * a + third[0] * b, part.y + row[1] * a + third[1] * b, part.z + row[2] * a + third[2] * b];
-    const circle = (cx, r) => { poly(Array.from({ length: 28 }, (_, i) => at(cx + Math.cos((i / 28) * 2 * Math.PI) * r, Math.sin((i / 28) * 2 * Math.PI) * r)), true); g.stroke(); };
-    const box = (a, b) => { poly([at(-a, -b), at(a, -b), at(a, b), at(-a, b)], true); g.stroke(); };
-    if (dev.type === "Fans") {
-      const fans = Math.max(1, Math.ceil(item.leds / LAYOUT.ledsPerFan));
-      for (let f = 0; f < fans; f++) { const cx = (f - (fans - 1) / 2) * LAYOUT.fanSpacing; circle(cx, 0.082); circle(cx, 0.025); }
-    } else if (dev.type === "Cooler") { circle(0, 0.085); circle(0, 0.04); }
-    else if (dev.type === "Graphics card") box(0.24, 0.045);
-    else if (dev.type === "Memory") box(0.1, 0.012);
-    else box(0.06, 0.03);
-
+    const edge = sel ? "rgba(0,208,200,0.95)" : "rgba(255,255,255,0.14)";
+    const axes = [layoutRowAxis(part), layoutThirdAxis(part), part.facing];
+    for (const solid of partSolids(item)) {
+      const [a0, b0, c0] = solid.at, [ha, hb, hc] = solid.half;
+      const corner = (sa, sb, sc) => partPoint(part, a0 + sa * ha, b0 + sb * hb, c0 + sc * hc);
+      // Six sides of a box: for each direction, the four corners on that side.
+      for (let d = 0; d < 3; d++) for (const side of [-1, 1]) {
+        const o = [0, 1, 2].filter((k) => k !== d);
+        const pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([m, n]) => { const s = [0, 0, 0]; s[d] = side; s[o[0]] = m; s[o[1]] = n; return corner(...s); });
+        face(pts, solid.color, 0.96, AXIS[axes[d]].map((v) => v * side), edge);
+      }
+      const ring = (r, c) => Array.from({ length: 30 }, (_, i) => partPoint(part, a0 + Math.cos((i / 30) * 2 * Math.PI) * r, b0 + Math.sin((i / 30) * 2 * Math.PI) * r, c));
+      if (solid.fan) for (const c of [-0.029, 0.029]) { outlines.push({ pts: ring(0.118, c), color: "rgba(255,255,255,0.16)" }); outlines.push({ pts: ring(0.04, c), color: "rgba(255,255,255,0.22)" }); }
+      if (solid.ring) outlines.push({ pts: ring(solid.ring, hc + 0.001), color: "rgba(255,255,255,0.2)" });
+    }
     layoutDots(item).forEach((p, i) => {
       const c = frame[frame.length === 1 ? 0 : i % frame.length] ?? [0, 0, 0];
       const [x, y, z, s] = P(p);
       dots.push({ x, y, z, s, c });
     });
-    const [lx, ly] = P([part.x, part.y, part.z]);
+    const [lx, ly, , ls] = P([part.x, part.y, part.z]);
     item.screen = [lx, ly];
-    if (sel) { g.fillStyle = "rgba(230,232,234,0.95)"; g.font = "12px system-ui, sans-serif"; g.textAlign = "center"; g.fillText(item.copy ? `${dev.name} (mirrored group)` : dev.name, lx, ly - 0.11 * P([part.x, part.y, part.z])[3] - 6); }
+    item.label = sel ? [lx, ly - ls * 0.16] : null;
   }
-  // Far lights first; glow adds up like real light.
+
+  // Far surfaces first, so near ones cover them.
+  faces.sort((a, b) => a.layer - b.layer || a.z - b.z);
+  g.lineWidth = 1;
+  for (const f of faces) { path(f.pts); g.fillStyle = f.fill; g.fill(); if (f.stroke) { g.strokeStyle = f.stroke; g.stroke(); } }
+  for (const o of outlines) { path(o.pts); g.strokeStyle = o.color; g.stroke(); }
+  path([[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]); g.strokeStyle = "rgba(0,208,200,0.4)"; g.stroke();
+  g.fillStyle = "rgba(0,208,200,0.03)"; g.fill();
+  const [gx, gy] = P([0.5, 0, 1]);
+  g.fillStyle = "rgba(138,145,151,0.9)"; g.font = "11px system-ui, sans-serif"; g.textAlign = "center";
+  g.fillText("glass side", gx, gy + 15);
+
+  // Lights last; their glow adds up like real light.
   dots.sort((a, b) => a.z - b.z);
   g.globalCompositeOperation = "lighter";
   for (const d of dots) {
-    const r = d.s * 0.03, [cr, cg, cb] = d.c;
+    const r = d.s * 0.045, [cr, cg, cb] = d.c;
     const glow = g.createRadialGradient(d.x, d.y, 0, d.x, d.y, r);
-    glow.addColorStop(0, `rgba(${cr},${cg},${cb},0.55)`); glow.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+    glow.addColorStop(0, `rgba(${cr},${cg},${cb},0.5)`); glow.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
     g.fillStyle = glow; g.beginPath(); g.arc(d.x, d.y, r, 0, 2 * Math.PI); g.fill();
-    g.fillStyle = `rgb(${cr},${cg},${cb})`; g.beginPath(); g.arc(d.x, d.y, Math.max(1.4, d.s * 0.0075), 0, 2 * Math.PI); g.fill();
+    g.fillStyle = `rgb(${cr},${cg},${cb})`; g.beginPath(); g.arc(d.x, d.y, Math.max(1.3, d.s * 0.009), 0, 2 * Math.PI); g.fill();
   }
   g.globalCompositeOperation = "source-over";
+  for (const item of items) if (item.label) {
+    g.fillStyle = "rgba(230,232,234,0.95)"; g.font = "12px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText(layoutName(item), item.label[0], item.label[1]);
+  }
 }
 
-// A part that was only at its default spot becomes a saved placement the first time it is changed.
+function layoutName(item) {
+  if (!isBoardFans(item.dev)) return item.copy ? `${item.dev.name} (mirrored group)` : item.dev.name;
+  const group = view3d.items.filter((i) => i.dev === item.dev).indexOf(item) + 1;
+  return `Fan group ${group}`;
+}
+
+// A part that was only at its default spot becomes a saved placement the first time it is touched.
 function layoutKeep(item) {
   draft.layout ??= [];
-  if (!item.saved) {
-    // Keep the order of devices of one kind, so later defaults don't shift.
-    draft.layout.push(item.part);
-    item.saved = true;
-  }
+  if (!item.saved) { draft.layout.push(item.part); item.saved = true; }
   return item.part;
 }
 
@@ -191,42 +312,49 @@ function layoutControls() {
   const item = view3d.items.find((i) => i.part === view3d.selected);
   if (!item) {
     box.replaceChildren(h("div", { class: "hint", style: "margin:0" }, "Drag the case to turn it. Click a part to select it, then drag it to where it sits in your PC."),
-      (draft.layout ?? []).length ? h("button", { class: "small", style: "margin-top:10px", onclick: () => { draft.layout = []; view3d.selected = null; changed(); layoutControls(); } }, "Reset the layout") : null);
+      h("button", { class: "small", style: "margin-top:10px", onclick: () => { draft.layout = []; view3d.selected = null; changed(); layoutControls(); } }, "Reset the layout"));
     return;
   }
   const { dev, part } = item;
   const set = (fn) => { layoutKeep(item); fn(); changed(); layoutControls(); };
   const pick = (options, value, apply) => h("select", { onchange: (e) => set(() => apply(e.target.value)) }, options.map(([v, l]) => h("option", { value: v, selected: v === value }, l)));
   const slide = (label, key) => field(label, h("input", { type: "range", min: 0, max: 100, value: Math.round(part[key] * 100), oninput: (e) => { layoutKeep(item); part[key] = +e.target.value / 100; changed(); } }));
-  const rows = dev.type === "Fans" || item.leds > 1;
+  const fans = dev.type === "Fans", rows = fans || dev.type === "Memory" || dev.type === "Graphics card";
+  const groups = view3d.items.filter((i) => i.dev === dev);
   box.replaceChildren(
-    h("div", { class: "head", style: "margin-bottom:10px" }, h("strong", {}, item.copy ? `${dev.name} (mirrored group)` : dev.name),
+    h("div", { class: "head", style: "margin-bottom:10px" }, h("strong", {}, layoutName(item)),
       h("button", { class: "small", style: "margin-left:auto", onclick: () => { view3d.selected = null; layoutControls(); } }, "Done")),
     h("div", { class: "fields" },
       slide("Left to right", "x"), slide("Height", "y"), slide("Depth (toward the glass)", "z"),
-      field("Faces", pick([["z", "The glass side"], ["y", "Up or down"], ["x", "Left or right"]], part.facing, (v) => (part.facing = v))),
-      rows ? field(dev.type === "Fans" ? "Row of fans runs" : "Lights run", pick([["x", "Left to right"], ["y", "Up and down"], ["z", "Front to back"]].filter(([v]) => v !== part.facing), layoutRowAxis(part), (v) => (part.along = v))) : null,
+      field(fans ? "Air blows" : "Lit side faces", pick([["z", fans ? "Toward or away from the glass" : "The glass side"], ["y", "Up or down"], ["x", "Left or right"]], part.facing, (v) => (part.facing = v))),
+      rows ? field(fans ? "Row of fans runs" : "Long side runs", pick([["x", "Left to right"], ["y", "Up and down"], ["z", "Front to back"]].filter(([v]) => v !== part.facing), layoutRowAxis(part), (v) => (part.along = v))) : null,
       rows ? field("Starts at the other end", h("input", { type: "checkbox", checked: part.flip, onchange: (e) => set(() => (part.flip = e.target.checked)) })) : null,
-      item.copy && dev.type === "Fans" ? field("Fans in this group", h("input", { type: "number", min: 1, max: 6, value: part.count || Math.ceil(item.leds / 16), onchange: (e) => set(() => (part.count = Math.max(1, Math.min(6, Math.round(+e.target.value) || 1)))) })) : null),
+      fans ? field("Fans in this group", h("input", { type: "number", min: 1, max: 6, value: Math.ceil(item.leds / 16), onchange: (e) => set(() => {
+        part.count = Math.max(1, Math.min(6, Math.round(+e.target.value) || 1));
+        // For fans lit through the motherboard the groups are the hub's ports, so keep Settings in step.
+        const ports = draft.devices.lianLi.fansPerPort.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0), port = ports[groups.indexOf(item)];
+        if (isBoardFans(dev) && port !== undefined) draft.devices.lianLi.fansPerPort[port] = part.count;
+      }) })) : null),
     h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:12px" },
-      dev.type === "Fans" ? h("button", { class: "small", title: "For more fan groups that show the same lights", onclick: () => {
+      fans ? h("button", { class: "small", title: "Another group of fans that shows the same lights", onclick: () => {
         layoutKeep(item);
-        const copy = { ...part, y: Math.max(0.05, part.y - 0.25), count: Math.ceil(item.leds / 16) };
-        // Right behind the group it mirrors, so it is never mistaken for the main one.
-        draft.layout.splice(draft.layout.indexOf(part) + 1, 0, copy);
-        view3d.selected = copy; changed(); layoutControls();
-      } }, "Add a fan group that mirrors this one") : null,
-      item.copy ? h("button", { class: "small danger", onclick: () => { draft.layout.splice(draft.layout.indexOf(part), 1); view3d.selected = null; changed(); layoutControls(); } }, "Remove this group") : null));
+        const copy = { ...part, y: part.y > 0.5 ? part.y - 0.3 : part.y + 0.3, count: Math.ceil(item.leds / 16) };
+        draft.layout.splice(draft.layout.indexOf(groups[groups.length - 1].part) + 1, 0, copy);
+        view3d.selected = copy; changed(); view3d.items = layoutItems(); layoutControls();
+      } }, "Add a fan group") : null,
+      fans && groups.length > 1 ? h("button", { class: "small danger", onclick: () => { layoutKeep(item); draft.layout.splice(draft.layout.indexOf(part), 1); view3d.selected = null; changed(); view3d.items = layoutItems(); layoutControls(); } }, "Remove this group") : null),
+    isBoardFans(dev) ? h("div", { class: "hint", style: "margin:12px 0 0" }, "Every fan group shows the same lights, because the hub has one lighting cable. The first group decides the colors; the others copy it fan for fan.") : null);
 }
 
-// The card for the Lighting page. ruleFor(dev) gives the effect a device currently shows.
-function layoutCard(ruleFor) {
+// The card for the Lighting page. ruleFor(dev) gives the effect a device shows; backdrop() the whole-PC effect.
+function layoutCard(ruleFor, backdrop) {
   view3d.ruleFor = ruleFor;
+  view3d.backdrop = backdrop;
   const canvas = (view3d.canvas = h("canvas", { class: "layout3d" }));
   view3d.controls = h("div", { class: "layoutctl" });
   canvas.addEventListener("pointerdown", (e) => {
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    let hit = null, best = 38;
+    let hit = null, best = 44;
     for (const item of view3d.items) {
       const d = Math.hypot(item.screen[0] - x, item.screen[1] - y);
       if (d < best) { best = d; hit = item; }
@@ -243,19 +371,19 @@ function layoutCard(ruleFor) {
     d.moved = true; d.x = e.clientX; d.y = e.clientY;
     if (!d.item) {
       view3d.yaw += dx * 0.008;
-      view3d.pitch = Math.max(-0.2, Math.min(1.3, view3d.pitch + dy * 0.008));
+      view3d.pitch = Math.max(-0.25, Math.min(1.3, view3d.pitch + dy * 0.008));
       return;
     }
     // Move the part in the plane facing the viewer: turn the mouse movement back into case directions.
     const part = layoutKeep(d.item);
     const s = project([part.x, part.y, part.z], { w: canvas.clientWidth, h: canvas.clientHeight })[3];
     const mx = dx / s, my = -dy / s;
-    const cy = Math.cos(view3d.yaw), sy = Math.sin(view3d.yaw), cp = Math.cos(view3d.pitch), sp = Math.sin(view3d.pitch);
-    const y = my * cp, z1 = -my * sp;
+    const { cy, sy, cp, sp } = camera();
+    const z1 = -my * sp;
     const clamp = (v) => Math.max(0, Math.min(1, v));
-    part.x = clamp(part.x + (mx * cy - z1 * sy) / CASE.w);
-    part.y = clamp(part.y + y / CASE.h);
-    part.z = clamp(part.z + (mx * sy + z1 * cy) / CASE.d);
+    part.x = clamp(part.x + (mx * cy - z1 * sy) / EXT.x);
+    part.y = clamp(part.y + (my * cp) / EXT.y);
+    part.z = clamp(part.z + (mx * sy + z1 * cy) / EXT.z);
     changed();
   });
   const end = () => { const d = view3d.drag; view3d.drag = null; if (d?.item && d.moved) layoutControls(); };

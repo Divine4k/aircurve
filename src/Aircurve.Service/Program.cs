@@ -182,6 +182,17 @@ api.MapPost("/hub/lighttest/{variant:int}", async (int variant, ControlEngine e,
     e.ResendLights();
     return Results.Ok(result);
 });
+// The dashboard previews a pattern by asking for its canvas: the patterns are only written once, here.
+api.MapPost("/scene/canvas", async (HttpRequest req) =>
+{
+    const int w = 40, h = 26;
+    LightRule rule;
+    try { rule = JsonSerializer.Deserialize<LightRule>(await new StreamReader(req.Body).ReadToEndAsync(), ConfigJson.Options) ?? new(); }
+    catch (JsonException) { return Results.BadRequest(); }
+    var seconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+    return Results.Ok(new { w, h, data = Convert.ToBase64String(LightScenes.Canvas(rule, seconds, w, h)) });
+});
+api.MapGet("/scenes", () => Results.Ok(LightScenes.All.Select(s => new { id = s.Id, name = s.Name })));
 api.MapPost("/monitor/reset", (ControlEngine e) => { e.ResetMinMax(); return Results.Ok(); });
 api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start(fan));
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));

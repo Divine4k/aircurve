@@ -444,6 +444,54 @@ public class LayoutTests
     }
 }
 
+public class SceneTests
+{
+    [Fact]
+    public void Every_pattern_draws_a_canvas_that_changes_over_time_and_across_space()
+    {
+        foreach (var (id, _) in LightScenes.All)
+        {
+            var rule = new LightRule { Mode = LightMode.Scene, Scene = id, Speed = 60 };
+            var a = LightScenes.Canvas(rule, 100, 40, 26);
+            var b = LightScenes.Canvas(rule, 103.7, 40, 26);
+            Assert.Equal(40 * 26 * 3, a.Length);
+            Assert.True(a.Distinct().Count() > 8, $"{id} is flat");
+            Assert.False(a.SequenceEqual(b), $"{id} does not move");
+        }
+    }
+
+    [Fact]
+    public void Lights_show_the_color_of_the_canvas_where_they_sit()
+    {
+        var rule = new LightRule { Mode = LightMode.Scene, Scene = "bands", Colors = ["#FF0000", "#0000FF"], Brightness = 100 };
+        var canvas = LightScenes.Canvas(rule, 50, 40, 26);
+        var leds = new Rgb[2];
+        // Two LEDs at the centers of two canvas cells.
+        LightScenes.Render(rule, 50, [new Vec3(10.5 / 40, 5.5 / 26, 0.3), new Vec3(30.5 / 40, 20.5 / 26, 0.9)], leds);
+        Rgb Cell(int i, int j) => new(canvas[(j * 40 + i) * 3], canvas[(j * 40 + i) * 3 + 1], canvas[(j * 40 + i) * 3 + 2]);
+        Assert.Equal(Cell(10, 5), leds[0]);
+        Assert.Equal(Cell(30, 20), leds[1]);
+        Assert.NotEqual(leds[0], leds[1]);
+    }
+
+    [Fact]
+    public void A_pattern_reaches_every_part_as_frames_from_its_place_in_the_layout()
+    {
+        var light = new SimulatedLighting();
+        light.NativeDevices.Add(0);
+        var cfg = new AircurveConfig
+        {
+            Lighting = { new LightRule { Device = "*", Mode = LightMode.Scene, Scene = "bands" } },
+            Layout = { new LayoutPart { Device = "port 1", X = 0.2, Y = 0.9, Count = 3 }, new LayoutPart { Device = "port 2", X = 0.8, Y = 0.1 } },
+        };
+        var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
+        e.Tick(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Empty(light.Effects);
+        Assert.True(e.LightsAnimated);
+        Assert.NotEqual(e.Lights[0].Leds, e.Lights[1].Leds);
+    }
+}
+
 public class StarterConfigTests
 {
     private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);

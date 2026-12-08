@@ -588,9 +588,12 @@ function gradientCss(stops) {
 // ----- effects (the same maths the service runs, so the preview is true to the hardware) -----
 const EFFECTS = [
   ["static", "Single color"], ["breathing", "Breathing"], ["spectrum", "Color cycle"], ["rainbow", "Rainbow wave"],
-  ["gradient", "Flowing gradient"], ["comet", "Comet"], ["temperature", "Follow temperature"], ["off", "Off"],
+  ["gradient", "Flowing gradient"], ["comet", "Comet"], ["scene", "Patterns"], ["temperature", "Follow temperature"], ["off", "Off"],
 ];
-const MOVING = new Set(["breathing", "spectrum", "rainbow", "gradient", "comet"]);
+// Animated patterns the whole PC mimics. The service draws them (LightScenes.cs); this is only the menu.
+const SCENES = [["plasma", "Plasma"], ["aurora", "Aurora"], ["fire", "Fire"], ["ripples", "Ripples"], ["swirl", "Swirl"],
+  ["lava", "Lava lamp"], ["rain", "Rain"], ["scanner", "Scanner"], ["stars", "Starlight"], ["bands", "Color bands"]];
+const MOVING = new Set(["breathing", "spectrum", "rainbow", "gradient", "comet", "scene"]);
 const frac = (v) => v - Math.floor(v);
 const hexRgb = (hex) => { const v = parseInt((hex || "#000000").slice(1), 16) || 0; return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
 const mixRgb = (a, b, t) => a.map((x, i) => x + (b[i] - x) * Math.max(0, Math.min(1, t)));
@@ -667,7 +670,7 @@ function renderAcross(rule, seconds, along) {
 }
 
 function normalizeRule(r) {
-  r.across ??= "part"; r.direction ??= "leftToRight";
+  r.across ??= "part"; r.direction ??= "leftToRight"; r.scene ??= "plasma";
   r.colors ??= []; r.speed ??= 50; r.brightness ??= 100; r.reverse ??= false; r.gradient ??= []; r.color ??= "#2f6bff";
   return r;
 }
@@ -684,6 +687,16 @@ function effectEditor(r) {
     r.colors.map((c, j) => h("span", { class: "stop" }, color(() => r.colors[j], (v) => (r.colors[j] = v)),
       h("button", { class: "small danger", disabled: r.colors.length <= 2, title: "Remove this color", onclick: () => { r.colors.splice(j, 1); changed(); render(); } }, "✕"))),
     h("button", { class: "small", disabled: r.colors.length >= 8, onclick: () => { r.colors.push("#ffffff"); changed(); render(); } }, "+ Color"))));
+  if (r.mode === "scene") {
+    body.push(h("div", { style: "flex-basis:100%" },
+      h("div", { class: "hint", style: "margin:0 0 8px" }, "A moving picture behind your PC. Every light shows the color of the picture at the spot where it sits, so place your parts in the view below."),
+      h("div", { class: "fxpick" }, SCENES.map(([id, label]) => h("button", { class: r.scene === id ? "on" : "", onclick: () => { r.scene = id; changed(); render(); } }, label)))));
+    body.push(field(r.colors.length ? "Colors" : "Colors: rainbow", h("div", { class: "stops" },
+      r.colors.map((c, j) => h("span", { class: "stop" }, color(() => r.colors[j], (v) => (r.colors[j] = v)),
+        h("button", { class: "small danger", title: "Remove this color", onclick: () => { r.colors.splice(j, 1); changed(); render(); } }, "✕"))),
+      h("button", { class: "small", disabled: r.colors.length >= 8, onclick: () => { r.colors.push(["#2f6bff", "#00d0c8", "#b14cff", "#ff2a6d"][r.colors.length % 4]); changed(); render(); } }, "+ Color"),
+      r.colors.length ? h("button", { class: "small", onclick: () => { r.colors = []; changed(); render(); } }, "Use the rainbow") : null)));
+  }
   if (r.mode === "temperature") {
     body.push(field("Follows", h("select", { onchange: (e) => { r.sensor = e.target.value; changed(); } }, sensorOptions(r.sensor))));
     body.push(h("div", { style: "flex-basis:100%" },
@@ -766,7 +779,7 @@ function paintPreviews() {
   const seconds = Date.now() / 1000;
   for (const p of previews) {
     const rule = p.rule();
-    const frame = rule ? renderEffect(rule, seconds, p.n, layoutAlongFor(p.dev, rule)) : [[30, 34, 38]];
+    const frame = rule ? layoutFrame(p.dev, rule, seconds) : [[30, 34, 38]];
     p.leds.forEach((el, i) => {
       const c = frame[p.single ? 0 : i % frame.length] ?? [0, 0, 0], css = `rgb(${c.join(",")})`;
       if (el instanceof SVGElement) { if (el.getAttribute("fill") === "none") el.style.stroke = css; else el.style.fill = css; el.style.filter = `drop-shadow(0 0 3px ${css})`; }
@@ -853,7 +866,7 @@ function renderLighting() {
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
     h("h2", {}, "Effect"), all, fanRoute,
     hardware.lights.length ? h("h2", {}, "Your PC") : null,
-    hardware.lights.length ? layoutCard(effective) : null,
+    hardware.lights.length ? layoutCard(effective, () => everything) : null,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
     h("h2", {}, "Not lit by Aircurve yet"),

@@ -8,7 +8,7 @@ public static class LightEffects
 {
     /// <summary>Effects that change by themselves and so need many frames a second.</summary>
     public static bool Animated(LightMode mode) =>
-        mode is LightMode.Breathing or LightMode.Spectrum or LightMode.Rainbow or LightMode.Gradient or LightMode.Comet;
+        mode is LightMode.Breathing or LightMode.Spectrum or LightMode.Rainbow or LightMode.Gradient or LightMode.Comet or LightMode.Scene;
 
     /// <summary>Seconds for one full cycle: speed 0 is slow and calm, 100 is fast.</summary>
     public static double Period(LightMode mode, int speed)

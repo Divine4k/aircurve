@@ -11,19 +11,25 @@ public readonly record struct Vec3(double X, double Y, double Z);
 public static class LightLayout
 {
     public const int LedsPerFan = 16;
-    public const double FanSpacing = 0.17, FanRadius = 0.07, LedSpacing = 0.022;
+    // Sizes are in case lengths (a mid tower is about 45 cm long): 120 mm fans, a 47 mm LED ring,
+    // and memory LEDs 12 mm apart. A case is taller than long and much less deep, so a real size
+    // covers a different share of each axis.
+    public const double FanSpacing = 0.267, FanRadius = 0.105, LedSpacing = 0.027;
+    public static readonly Vec3 CaseSize = new(1, 1.04, 0.49);
+    private static double Size(LayoutAxis a) => a switch { LayoutAxis.X => CaseSize.X, LayoutAxis.Y => CaseSize.Y, _ => CaseSize.Z };
 
     /// <summary>A sensible place for a part nobody has placed yet, so "across the build" works out of the box.</summary>
     public static LayoutPart Default(string device, string type, int nth = 0) => type switch
     {
-        "Fans" => new() { Device = device, X = 0.5, Y = 0.93 - 0.2 * nth, Z = 0.5, Facing = LayoutAxis.Y, Along = LayoutAxis.X },
-        "Cooler" => new() { Device = device, X = 0.42, Y = 0.68, Z = 0.55, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
-        "Graphics card" => new() { Device = device, X = 0.45, Y = 0.38, Z = 0.6, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
-        "Memory" => new() { Device = device, X = 0.6 + 0.04 * nth, Y = 0.68, Z = 0.5, Facing = LayoutAxis.Z, Along = LayoutAxis.Y },
-        _ => new() { Device = device, X = 0.3, Y = 0.55, Z = 0.3, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
+        "Fans" => new() { Device = device, X = 0.5, Y = 0.95 - 0.2 * nth, Z = 0.5, Facing = LayoutAxis.Y, Along = LayoutAxis.X },
+        "Cooler" => new() { Device = device, X = 0.42, Y = 0.7, Z = 0.4, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
+        "Graphics card" => new() { Device = device, X = 0.42, Y = 0.4, Z = 0.45, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
+        "Memory" => new() { Device = device, X = 0.6 + 0.035 * nth, Y = 0.7, Z = 0.3, Facing = LayoutAxis.Z, Along = LayoutAxis.Y },
+        _ => new() { Device = device, X = 0.25, Y = 0.55, Z = 0.12, Facing = LayoutAxis.Z, Along = LayoutAxis.X },
     };
 
-    private static Vec3 Unit(LayoutAxis a) => a switch { LayoutAxis.X => new(1, 0, 0), LayoutAxis.Y => new(0, 1, 0), _ => new(0, 0, 1) };
+    /// <summary>One case length along an axis, as a share of that axis.</summary>
+    private static Vec3 Unit(LayoutAxis a) => a switch { LayoutAxis.X => new(1 / Size(a), 0, 0), LayoutAxis.Y => new(0, 1 / Size(a), 0), _ => new(0, 0, 1 / Size(a)) };
 
     /// <summary>The direction a row runs: the chosen one, unless that is the way the part faces.</summary>
     public static LayoutAxis RowAxis(LayoutPart p) =>
@@ -39,7 +45,8 @@ public static class LightLayout
         {
             // The third axis: neither the way the fans face nor the way the row runs.
             var v = Unit((LayoutAxis)(3 - (int)part.Facing - (int)row));
-            var fans = (leds + LedsPerFan - 1) / LedsPerFan;
+            // The row is centered on the fans this group really has; a longer strip carries on past its end.
+            var fans = part.Count > 0 ? part.Count : (leds + LedsPerFan - 1) / LedsPerFan;
             for (var i = 0; i < leds; i++)
             {
                 var fan = i / LedsPerFan;

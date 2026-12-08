@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace Aircurve.Core;
 
 public enum MixMode { Max, Min, Average }
-public enum LightMode { Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet }
+public enum LightMode { Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet, Scene }
 /// <summary>Whether a moving effect runs around each part by itself or sweeps across the whole case.</summary>
 public enum LightSpread { Part, Build }
 public enum LightDirection { LeftToRight, BottomToTop, BackToFront, FromCenter }
@@ -179,6 +179,8 @@ public sealed class LightRule
     /// <summary>Build: the effect sweeps across the case using each LED's place in the layout.</summary>
     public LightSpread Across { get; set; }
     public LightDirection Direction { get; set; }
+    /// <summary>For the Scene mode: which animated pattern (see LightScenes.All).</summary>
+    public string Scene { get; set; } = "plasma";
 
     public bool Matches(string deviceName) =>
         Device == "*" || deviceName.Contains(Device, StringComparison.OrdinalIgnoreCase);
