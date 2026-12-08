@@ -108,6 +108,11 @@ api.MapPut("/config", async (HttpRequest req) =>
     store.Save(cfg);
     return Results.Ok(new { saved = true });
 });
+// What a fresh install would set up on this PC. The dashboard uses it for "reset to default".
+api.MapGet("/defaults", (IHardware hw, ControlEngine e) =>
+{
+    lock (e.HardwareLock) return Results.Text(ConfigJson.Serialize(StarterConfig.Create(hw.Sensors, hw.Controls)), "application/json");
+});
 api.MapPost("/profile", (ControlEngine e, ProfileRequest body) =>
 {
     if (body.Name != null && !store.Current.Profiles.ContainsKey(body.Name)) return Results.NotFound();

@@ -45,6 +45,17 @@ const TABS = [
   ["lighting", "Lighting"], ["profiles", "Profiles"], ["mixes", "Mixes"], ["settings", "Settings"],
 ];
 
+const ICONS = {
+  overview: "M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z",
+  monitor: "M2 10h4l2-5 4 10 2-5h4",
+  curves: "M3 17V3M3 17h14M5 14c5 0 5-8 11-9",
+  fans: "M10 8.2c0-4 2-6 4-5s1 4-2 5.4M11.8 10c4 0 6 2 5 4s-4 1-5.4-2M10 11.8c0 4-2 6-4 5s-1-4 2-5.4M8.2 10c-4 0-6-2-5-4s4-1 5.4 2M10 9.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6",
+  lighting: "M7.2 13.2a5 5 0 1 1 5.6 0V15H7.2zM8 17.5h4",
+  profiles: "M3 5h4M11 5h6M3 10h9M16 10h1M3 15h2M9 15h8M9 3.5v3M14 8.5v3M7 13.5v3",
+  mixes: "M3 5h4l6 10h4M3 15h4l1.8-3M17 5h-4l-1.8 3",
+  settings: "M10 7.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6",
+};
+
 const dirty = () => JSON.stringify(draft) !== JSON.stringify(saved);
 function changed() { renderSavebar(); }
 
@@ -157,7 +168,8 @@ async function poll() {
 // ---------- header ----------
 function renderTabs() {
   $("tabs").replaceChildren(...TABS.map(([id, label]) =>
-    h("button", { "aria-current": tab === id ? "page" : null, onclick: () => go(id) }, label)));
+    h("button", { "aria-current": tab === id ? "page" : null, title: label, onclick: () => go(id) },
+      h("svg", { viewBox: "0 0 20 20", "aria-hidden": "true" }, h("path", { d: ICONS[id] })), h("span", {}, label))));
 }
 function go(id) {
   tab = id; location.hash = id; renderTabs(); render();
@@ -165,15 +177,22 @@ function go(id) {
   if (id === "lighting") { usbInfo = null; loadHardware().then(() => { if (tab === "lighting") render(); }).catch(() => {}); }
 }
 
+const lockProfile = (name) => api.send("POST", "profile", { name }).then(poll).then(() => { if (tab === "profiles") render(); });
+// Why the running profile is running, as a sentence.
+function profileWhy() {
+  const r = state.profileReason ?? "default";
+  if (r === "manual") return "locked by you until you pick Automatic";
+  if (r.startsWith("app:")) return `switched on automatically because ${r.slice(4)} is open`;
+  return "automatic: your everyday profile, since none of the listed apps is open";
+}
 function renderHeader() {
   if (!saved || !state) return;
   const names = Object.keys(saved.profiles);
   const manual = state.manualProfile;
-  const set = (name) => api.send("POST", "profile", { name }).then(poll);
+  $("profileNow").replaceChildren("Profile ", h("strong", {}, state.activeProfile || "none"), ` · ${profileWhy()}`);
   $("profiles").replaceChildren(
-    h("button", { class: manual ? "" : "on", title: "Switch profiles automatically when a listed app runs", onclick: () => set(null) },
-      manual ? "Auto" : `Auto · ${state.activeProfile || "none"}`),
-    ...names.map((n) => h("button", { class: (manual === n ? "on " : "") + (state.activeProfile === n ? "live" : ""), onclick: () => set(n) }, n)));
+    h("button", { class: manual ? "" : "on", title: "Let Aircurve pick: a profile whose app is open, otherwise your everyday profile", onclick: () => lockProfile(null) }, "Automatic"),
+    ...names.map((n) => h("button", { class: (manual === n ? "on " : "") + (state.activeProfile === n ? "live" : ""), title: `Use ${n} until you pick something else`, onclick: () => lockProfile(n) }, n)));
   const hot = state.mixes["CPU or GPU"] ?? Object.values(state.mixes)[0];
   document.querySelector(".brand path").style.stroke = heat(hot);
 }
@@ -361,7 +380,8 @@ function renderCurves() {
   const names = Object.keys(draft.curves);
   const list = h("div", { class: "list" },
     names.map((n) => h("button", { class: n === ui.curve ? "on" : "", onclick: () => { ui.curve = n; render(); } }, n)),
-    h("button", { onclick: addCurve }, "+ New curve"));
+    h("button", { onclick: addCurve }, "+ New curve"),
+    h("button", { title: "Put Quiet, Balanced, Performance and the pump curves back to how Aircurve set them up. Curves you added yourself are kept.", onclick: () => resetCurves() }, "↺ Reset all to default"));
   const c = draft.curves[ui.curve];
   if (!c) { mount(h("div", { class: "split" }, list, h("div", { class: "empty" }, "No curves yet."))); return; }
 
@@ -379,7 +399,8 @@ function renderCurves() {
     curveSvg(c),
     h("div", { class: "row", style: "margin-top:14px" },
       h("span", { class: "hint", style: "margin:0" }, users.length ? `Used by ${users.join(", ")}` : "Not used by any fan yet."),
-      h("button", { class: "small danger", style: "margin-left:auto", disabled: users.length > 0, title: users.length ? "Move fans to another curve first" : "", onclick: () => { delete draft.curves[ui.curve]; ui.curve = Object.keys(draft.curves)[0]; changed(); render(); } }, "Delete curve")));
+      h("button", { class: "small", style: "margin-left:auto", disabled: !DEFAULT_CURVES.includes(ui.curve), title: DEFAULT_CURVES.includes(ui.curve) ? "Put this curve back to how Aircurve set it up" : "Only the curves Aircurve created have a default", onclick: () => resetCurves(ui.curve) }, "↺ Reset this curve"),
+      h("button", { class: "small danger", disabled: users.length > 0, title: users.length ? "Move fans to another curve first" : "", onclick: () => { delete draft.curves[ui.curve]; ui.curve = Object.keys(draft.curves)[0]; changed(); render(); } }, "Delete curve")));
 
   mount(h("div", { class: "split" }, list, editor));
 }
@@ -463,6 +484,22 @@ function drawNowMarker() {
     h("text", { x: Math.min(sx(tc) + 8, G.w - 120), y: G.h - G.b - 10 }, `${fmt(t, 1)}°C → ${fmt(p)}%`));
 }
 
+const DEFAULT_CURVES = ["Quiet", "Balanced", "Performance", "Pump", "Pump quiet"];
+// Copies the factory curves into the draft. Nothing reaches the fans until Save is pressed.
+async function resetCurves(only) {
+  let defaults;
+  try { defaults = await api.get("defaults"); } catch { alertBar("Could not load the default curves."); return; }
+  const sensorOk = (id) => id in draft.mixes || hardware.sensors.some((x) => x.id === id);
+  for (const [name, curve] of Object.entries(defaults.curves)) {
+    if (only && name !== only) continue;
+    // Keep the sensor you chose if the default one doesn't exist in your setup any more.
+    if (!sensorOk(curve.sensor) && draft.curves[name]) curve.sensor = draft.curves[name].sensor;
+    draft.curves[name] = curve;
+  }
+  changed(); render();
+  if (dirty()) renderSavebar(only ? `${only} is back to default. Save to apply it.` : "The built-in curves are back to default. Save to apply them.");
+  else { renderSavebar(only ? `${only} already is the default.` : "The built-in curves already are the defaults."); setTimeout(() => renderSavebar(), 2500); }
+}
 function addCurve() {
   let n = "New curve", i = 2;
   while (draft.curves[n]) n = `New curve ${i++}`;
@@ -780,27 +817,53 @@ function renderLighting() {
 // ---------- profiles ----------
 function renderProfiles() {
   const curves = Object.keys(draft.curves);
-  const cards = Object.entries(draft.profiles).map(([name, p]) => h("div", { class: "card" },
-    h("div", { class: "head" },
-      h("input", { type: "text", value: name, onchange: (e) => { const to = e.target.value.trim(); if (renameKey(draft.profiles, name, to) && draft.defaultProfile === name) draft.defaultProfile = to; changed(); render(); } }),
-      h("label", { class: "row" }, h("input", { type: "radio", name: "def", checked: draft.defaultProfile === name, onchange: () => { draft.defaultProfile = name; changed(); } }), "Default"),
-      h("button", { class: "small danger", style: "margin-left:auto", disabled: draft.defaultProfile === name, onclick: () => { delete draft.profiles[name]; changed(); render(); } }, "Delete")),
-    h("div", { class: "fields" },
-      field("Turns on when these apps run (comma separated, e.g. cs2, Cyberpunk2077)",
-        h("input", { type: "text", style: "width:420px", value: p.processes.join(", "), oninput: (e) => { p.processes = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); changed(); } })),
-      field("Priority (higher wins)", num(p.priority, (v) => (p.priority = v)))),
-    h("table", { class: "t" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Fan"), h("th", {}, "Curve in this profile"))),
-      h("tbody", {}, draft.fans.map((f) => h("tr", {},
-        h("td", {}, f.name),
-        h("td", {}, select([["", `Fan's own (${f.curve})`], ...curves.map((c) => [c, c])], p.fanCurves[f.name] ?? "", (v) => { if (v) p.fanCurves[f.name] = v; else delete p.fanCurves[f.name]; })))))),
-    h("div", { style: "margin-top:12px" },
-      p.lighting
-        ? [h("div", { class: "row" }, h("span", { class: "hint", style: "margin:0" }, "This profile has its own lighting."), h("button", { class: "small", onclick: () => { p.lighting = null; changed(); render(); } }, "Use global lighting")), h("div", { style: "margin-top:10px" }, rulesSection(p.lighting))]
-        : h("button", { class: "small", onclick: () => { p.lighting = structuredClone(draft.lighting); changed(); render(); } }, "Give this profile its own lighting"))));
+  const isPump = (f) => f.curve.toLowerCase().includes("pump");
+  const running = state?.activeProfile, locked = state?.manualProfile;
+  const cards = Object.entries(draft.profiles).map(([name, p]) => {
+    const curveOf = (f) => p.fanCurves[f.name] ?? f.curve;
+    // One pick for all case fans and one for the pumps; "mixed" shows when they differ per fan.
+    const group = (label, fans) => {
+      if (!fans.length) return null;
+      const used = [...new Set(fans.map(curveOf))];
+      return field(label, select([...(used.length > 1 ? [["", "Different per fan"]] : []), ...curves.map((c) => [c, c])], used.length > 1 ? "" : used[0],
+        (v) => { if (v) for (const f of fans) p.fanCurves[f.name] = v; }));
+    };
+    const isRunning = running === name, isDay = draft.defaultProfile === name, exists = saved.profiles[name] !== undefined;
+    return h("div", { class: "card pcard" + (isRunning ? " running" : "") },
+      h("div", { class: "head" },
+        h("input", { type: "text", value: name, "aria-label": "Profile name", onchange: (e) => { const to = e.target.value.trim(); if (renameKey(draft.profiles, name, to) && draft.defaultProfile === name) draft.defaultProfile = to; changed(); render(); } }),
+        isRunning ? h("span", { class: "badge run" }, "Running now") : null,
+        isDay ? h("span", { class: "badge day", title: "Used whenever none of the listed apps is open" }, "Everyday profile") : null,
+        h("span", { style: "margin-left:auto" }),
+        locked === name
+          ? h("button", { class: "small", onclick: () => lockProfile(null) }, "Back to automatic")
+          : h("button", { class: "small", disabled: !exists, title: exists ? "Switch to this profile right now and stay on it" : "Save first", onclick: () => lockProfile(name) }, "Use now"),
+        isDay ? null : h("button", { class: "small", title: "Use this profile whenever none of the listed apps is open", onclick: () => { draft.defaultProfile = name; changed(); render(); } }, "Make everyday profile"),
+        h("button", { class: "small danger", disabled: isDay, title: isDay ? "Pick another everyday profile first" : "", onclick: () => { delete draft.profiles[name]; changed(); render(); } }, "Delete")),
+      h("div", { class: "fields", style: "margin-bottom:0" },
+        group("Fans follow", draft.fans.filter((f) => !isPump(f))),
+        group("Pumps follow", draft.fans.filter(isPump)),
+        field("Switch to it automatically while these apps are open (comma separated, e.g. cs2, Cyberpunk2077)",
+          h("input", { type: "text", style: "width:420px", value: p.processes.join(", "), placeholder: "none", oninput: (e) => { p.processes = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); changed(); } }))),
+      h("details", { class: "more" },
+        h("summary", {}, "More: a different curve per fan, priority, own lighting"),
+        h("table", { class: "t", style: "max-width:640px" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Fan"), h("th", {}, "Curve in this profile"))),
+          h("tbody", {}, draft.fans.map((f) => h("tr", {},
+            h("td", {}, f.name),
+            h("td", {}, select([["", `Fan's own (${f.curve})`], ...curves.map((c) => [c, c])], p.fanCurves[f.name] ?? "", (v) => { if (v) p.fanCurves[f.name] = v; else delete p.fanCurves[f.name]; })))))),
+        h("div", { class: "fields", style: "margin:14px 0 0" },
+          field("Priority: if apps from two profiles are open, the higher number wins", num(p.priority, (v) => (p.priority = v)))),
+        h("div", { style: "margin-top:4px" },
+          p.lighting
+            ? [h("div", { class: "row" }, h("span", { class: "hint", style: "margin:0" }, "This profile has its own lighting."), h("button", { class: "small", onclick: () => { p.lighting = null; changed(); render(); } }, "Use the normal lighting")), h("div", { style: "margin-top:10px" }, rulesSection(p.lighting))]
+            : h("button", { class: "small", onclick: () => { p.lighting = structuredClone(draft.lighting); changed(); render(); } }, "Give this profile its own lighting"))));
+  });
   mount(
     h("h2", {}, "Profiles"),
-    h("p", { class: "hint" }, "Auto mode uses the highest-priority profile whose app is running, otherwise the default. Pick a profile in the top bar to lock it."),
+    h("div", { class: "panel", style: "margin-bottom:16px" },
+      h("div", {}, "Running now: ", h("strong", {}, running || "none"), state ? ` · ${profileWhy()}` : ""),
+      h("p", { class: "hint", style: "margin:8px 0 0" }, "A profile says which curve the fans follow. On Automatic, Aircurve uses the profile whose app is open, and otherwise your everyday profile. “Use now” or the buttons at the top right lock one profile until you choose Automatic again. Switching is instant; changes you make to a profile here apply after Save.")),
     cards,
     h("button", { class: "ghost", onclick: () => { let n = "New profile", i = 2; while (draft.profiles[n]) n = `New profile ${i++}`; draft.profiles[n] = { fanCurves: {}, processes: [], priority: 0, lighting: null }; changed(); render(); } }, "+ Add profile"));
 }

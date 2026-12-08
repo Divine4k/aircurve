@@ -12,7 +12,9 @@ public sealed record EngineState(
     IReadOnlyList<FanState> Fans,
     bool LightingConnected,
     IReadOnlyList<LightState> Lights,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    /// <summary>Why this profile is active: "manual", "default", or "app:name" for the app that switched it on.</summary>
+    string ProfileReason = "default");
 
 /// <summary>
 /// The control loop. One Tick reads every sensor, picks the profile, works out each fan's speed
@@ -86,7 +88,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 try { _running = processes.RunningProcessNames(); } catch { /* keep last list */ }
                 _lastProcessScan = now;
             }
-            var (profileName, profile) = PickProfile(cfg);
+            var (profileName, profile, profileReason) = PickProfile(cfg);
             if (_manualProfile != null && !cfg.Profiles.ContainsKey(_manualProfile)) _manualProfile = null;
 
             // Emergency: any listed sensor at the limit sends every fan to full speed.
@@ -112,7 +114,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
             var lights = DriveLights(cfg, profile, now, warnings);
 
             _state = new EngineState(now, profileName, _manualProfile, _emergency, WithMinMax(hardware.Sensors), mixes,
-                fanStates, lighting?.Connected ?? false, lights, warnings);
+                fanStates, lighting?.Connected ?? false, lights, warnings, profileReason);
         }
     }
 
@@ -154,15 +156,16 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         return result;
     }
 
-    private (string, Profile?) PickProfile(AircurveConfig cfg)
+    private (string, Profile?, string) PickProfile(AircurveConfig cfg)
     {
-        if (_manualProfile != null && cfg.Profiles.TryGetValue(_manualProfile, out var manual)) return (_manualProfile, manual);
+        if (_manualProfile != null && cfg.Profiles.TryGetValue(_manualProfile, out var manual)) return (_manualProfile, manual, "manual");
         var auto = cfg.Profiles
             .Where(kv => kv.Value.Processes.Any(p => _running.Contains(Normalize(p))))
             .OrderByDescending(kv => kv.Value.Priority)
             .FirstOrDefault();
-        if (auto.Value != null) return (auto.Key, auto.Value);
-        return cfg.Profiles.TryGetValue(cfg.DefaultProfile, out var def) ? (cfg.DefaultProfile, def) : ("", null);
+        if (auto.Value != null)
+            return (auto.Key, auto.Value, "app:" + auto.Value.Processes.First(p => _running.Contains(Normalize(p))));
+        return cfg.Profiles.TryGetValue(cfg.DefaultProfile, out var def) ? (cfg.DefaultProfile, def, "default") : ("", null, "default");
     }
 
     private static string Normalize(string process) =>
