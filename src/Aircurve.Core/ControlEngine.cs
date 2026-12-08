@@ -38,8 +38,14 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private readonly object _lightGate = new();
     private Dictionary<string, float?> _lightTemps = new();
     // Effects a device is running by itself, by device index, with the settings they were started with.
-    private readonly Dictionary<int, (string Key, bool OnDevice)> _effects = new();
+    private readonly Dictionary<int, (string Key, bool OnDevice, DateTimeOffset? RepeatAt)> _effects = new();
     private readonly Dictionary<int, int> _sendMs = new();
+    // Parts that take too long per frame to animate from here; they play moving effects themselves when they can.
+    private readonly Dictionary<int, int> _slowFrames = new();
+    private readonly HashSet<int> _slowDevices = new();
+    private const double SlowFrameMs = 18;
+    private static readonly TimeSpan RepeatEffectAfter = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan RepeatStillFrameEvery = TimeSpan.FromSeconds(5);
     private DateTimeOffset _effectsSentAt = DateTimeOffset.MinValue;
     private readonly Dictionary<string, (float Min, float Max)> _minMax = new();
     private bool _lightingFailed;
@@ -286,6 +292,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
             {
                 _effects.Clear();
                 _effectsSentAt = now;
+                if (_lightingFailed || !lighting.Connected) { _slowDevices.Clear(); _slowFrames.Clear(); }
             }
             _lightingFailed = false;
             lighting.TryConnect();
@@ -332,18 +339,28 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
                 LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame);
 
+                // One rule for every part: Aircurve draws each frame from one clock, so parts stay in step
+                // and a lost packet is repaired by the next frame. Only a part that proved too slow for
+                // that plays a moving effect itself, when it has a matching one.
                 var onDevice = false;
-                if (moving)
+                if (moving && _slowDevices.Contains(dev.Index))
                 {
-                    var key = $"{cfg.LightingInSync}|{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
-                    if (!_effects.TryGetValue(dev.Index, out var running) || running.Key != key)
+                    var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
+                    var known = _effects.TryGetValue(dev.Index, out var running) && running.Key == key;
+                    // The part never confirms what it received, so a new effect is sent a second time
+                    // shortly after the first. That is what stops one fan group being left on the old effect.
+                    if (!known || (running.OnDevice && running.RepeatAt <= now))
                     {
-                        try { running = (key, !cfg.LightingInSync && lighting.TrySetEffect(dev.Index, rule)); }
+                        try
+                        {
+                            var ok = lighting.TrySetEffect(dev.Index, rule);
+                            running = (key, ok, ok && !known ? now + RepeatEffectAfter : null);
+                        }
                         catch (Exception e)
                         {
                             _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");
                             _lightingFailed = true;
-                            running = (key, false);
+                            running = (key, false, null);
                         }
                         _effects[dev.Index] = running;
                         // Whatever was last sent as a frame is no longer what the device shows.
@@ -360,13 +377,19 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                     // Each device has its own pace; sending faster than it can take frames makes it stutter.
                     var due = last.Leds == null || (now - last.At).TotalMilliseconds >= 1000.0 / Math.Max(1, dev.MaxFps) - 5;
                     // Skip changes the eye can't see, to keep USB traffic low.
-                    if (due && (last.Leds == null || Differs(last.Leds, frame, moving ? 1 : 4)))
+                    // A still color is sent again now and then, in case the part missed it.
+                    if (due && (last.Leds == null || Differs(last.Leds, frame, moving ? 1 : 4) || now - last.At >= RepeatStillFrameEvery))
                     {
                         try
                         {
                             var started = System.Diagnostics.Stopwatch.GetTimestamp();
                             lighting.SetLeds(dev.Index, frame);
-                            _sendMs[dev.Index] = (int)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                            var took = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                            _sendMs[dev.Index] = (int)Math.Round(took);
+                            // Three slow frames in a row, not one hiccup, mark a part as too slow to animate from here.
+                            var slow = took > SlowFrameMs ? _slowFrames.GetValueOrDefault(dev.Index) + 1 : 0;
+                            _slowFrames[dev.Index] = slow;
+                            if (slow >= 3) _slowDevices.Add(dev.Index);
                             _lastFrames[dev.Index] = (frame, now);
                         }
                         catch (Exception e)

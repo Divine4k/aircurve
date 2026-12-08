@@ -753,8 +753,8 @@ function paintPreviews() {
 function lightInfo(index) {
   const l = state?.lights.find((x) => x.index === index);
   if (!l) return "";
-  if (l.onDevice) return "This part runs the effect itself, so it is smooth. It keeps its own time, so it won't be exactly in step with other parts.";
-  if (MOVING.has(l.mode)) return `Aircurve sends this effect color by color (${l.sendMs} ms per update).`;
+  if (l.onDevice) return `This part takes ${l.sendMs} ms per color update, too slow to animate from Aircurve, so it plays the effect itself. It is smooth but can drift from other parts.`;
+  if (MOVING.has(l.mode)) return `In step with the other parts (${l.sendMs} ms per update).`;
   return "";
 }
 
@@ -769,15 +769,7 @@ function renderLighting() {
   const all = h("div", { class: "card" },
     h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below.")),
     everything ? effectEditor(everything)
-      : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"),
-    h("div", { class: "head", style: "margin-top:14px;align-items:center" },
-      h("div", { style: "min-width:0" }, h("strong", {}, "Moving effects"),
-        h("div", { class: "hint", style: "margin:2px 0 0" }, draft.lightingInSync
-          ? "Aircurve draws every part from one clock, so fans, cooler, graphics card and memory move together. How smooth it is depends on how fast each part accepts colors."
-          : "Each part runs the effect itself where it can. Smoothest, but parts keep their own time and drift apart.")),
-      h("div", { class: "seg", style: "margin-left:auto" },
-        h("button", { class: draft.lightingInSync ? "" : "on", onclick: () => { draft.lightingInSync = false; changed(); render(); } }, "Smoothest"),
-        h("button", { class: draft.lightingInSync ? "on" : "", onclick: () => { draft.lightingInSync = true; changed(); render(); } }, "In sync"))));
+      : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"));
 
   const cards = hardware.lights.map((d) => {
     const own = ownRule(d);

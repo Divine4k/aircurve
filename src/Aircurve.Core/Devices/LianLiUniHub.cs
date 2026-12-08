@@ -405,7 +405,10 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             try
             {
                 if (!_lightsReady) PrepareLights();
-                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 5);
+                // The hub can drop a command that arrives right behind a burst of color packets, so it
+                // gets a short quiet moment first and unhurried packets after.
+                _sleep(TimeSpan.FromMilliseconds(30));
+                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 8);
                 _fanCountSent[port] = DateTimeOffset.UtcNow;
 
                 var baseColor = Rgb.TryParse(rule.Color, out var c) ? c : Rgb.Black;
@@ -419,8 +422,8 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
                         leds[i] = i % 4 < 3 ? palette[i % 4 % palette.Count] : Rgb.Black;
                 }
                 else leds.Fill(baseColor);
-                Send(ColorPacket(_model, port, leds), pauseMs: 5);
-                Send([ReportId, (byte)(0x10 + port), code, V2SpeedCode(rule.Speed), (byte)(rule.Reverse ? 1 : 0), V2BrightnessCode(rule.Brightness)], pauseMs: 5);
+                Send(ColorPacket(_model, port, leds), pauseMs: 8);
+                Send([ReportId, (byte)(0x10 + port), code, V2SpeedCode(rule.Speed), (byte)(rule.Reverse ? 1 : 0), V2BrightnessCode(rule.Brightness)], pauseMs: 8);
                 return true;
             }
             catch

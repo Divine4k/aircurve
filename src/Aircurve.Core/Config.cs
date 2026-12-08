@@ -26,6 +26,7 @@ public sealed class AircurveConfig
     /// True: Aircurve draws every moving effect itself on one clock, so all parts stay in step.
     /// False: parts that can animate an effect on their own chip do so, which is smoother but not in step.
     /// </summary>
+    /// <summary>No longer used: lighting has one mode now. Kept so older config files still load.</summary>
     public bool LightingInSync { get; set; }
     public DeviceSettings Devices { get; set; } = new();
     public UpdateSettings Updates { get; set; } = new();
