@@ -32,6 +32,9 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private readonly List<string> _lightWarnings = new();
     private List<LightState> _lights = new();
     private Profile? _lightProfile;
+    // Lighting frames have their own lock so a slow sensor read never makes an animation stutter.
+    private readonly object _lightGate = new();
+    private Dictionary<string, float?> _lightTemps = new();
     private readonly Dictionary<string, (float Min, float Max)> _minMax = new();
     private bool _lightingFailed;
     private readonly HashSet<string> _held = new(StringComparer.OrdinalIgnoreCase);
@@ -252,8 +255,18 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
     private List<LightState> DriveLights(AircurveConfig cfg, Profile? profile, DateTimeOffset now, List<string> warnings)
     {
+        if (lighting == null || !cfg.LightingEnabled) { lock (_lightGate) return _lights = new(); }
+        // Temperatures are read here, on the control thread, and only looked up while drawing frames.
+        var temps = new Dictionary<string, float?>();
+        foreach (var r in (profile?.Lighting ?? cfg.Lighting).Where(r => r.Mode == LightMode.Temperature && r.Sensor != null))
+            temps[r.Sensor!] = Resolve(cfg, r.Sensor!);
+        lock (_lightGate) return DriveLightsLocked(cfg, profile, temps, now, warnings);
+    }
+
+    private List<LightState> DriveLightsLocked(AircurveConfig cfg, Profile? profile, Dictionary<string, float?> temps, DateTimeOffset now, List<string> warnings)
+    {
         _lightProfile = profile;
-        if (lighting == null || !cfg.LightingEnabled) return _lights = new();
+        _lightTemps = temps;
         // Look for devices again after a failure, and every so often in case one was plugged in
         // or another program changed the colors.
         var wait = !lighting.Connected || _lightingFailed ? LightReconnectEvery : LightRefreshEvery;
@@ -276,9 +289,9 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     /// </summary>
     public void TickLights(DateTimeOffset now)
     {
-        lock (_gate)
+        if (_state == null || lighting == null) return;
+        lock (_lightGate)
         {
-            if (_state == null || lighting == null) return;
             var cfg = config();
             if (!cfg.LightingEnabled) return;
             RenderLights(cfg, now);
@@ -287,7 +300,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
     /// <summary>True while any device runs a moving effect, so the caller knows fast frames are worth it.</summary>
     public bool LightsAnimated { get; private set; }
-    public IReadOnlyList<LightState> Lights { get { lock (_gate) return _lights; } }
+    public IReadOnlyList<LightState> Lights { get { lock (_lightGate) return _lights; } }
 
     private void RenderLights(AircurveConfig cfg, DateTimeOffset now)
     {
@@ -304,7 +317,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var moving = LightEffects.Animated(rule.Mode);
                 animated |= moving;
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
-                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature ? Resolve(cfg, rule.Sensor ?? "") : null, frame);
+                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame);
 
                 _lastFrames.TryGetValue(dev.Index, out var last);
                 // Each device has its own pace; sending faster than it can take frames makes it stutter.

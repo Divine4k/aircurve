@@ -32,25 +32,37 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
         return base.StartAsync(ct);
     }
 
-    /// <summary>Extra lighting frames between control ticks, only while an effect is moving.</summary>
-    private async Task LightLoopAsync(CancellationToken ct)
+    /// <summary>
+    /// Extra lighting frames between control ticks, only while an effect is moving. It runs on
+    /// its own thread with a steady beat, because uneven gaps between frames are what the eye
+    /// reads as a jumpy animation.
+    /// </summary>
+    private void LightLoop(CancellationToken ct)
     {
-        try
+        const double frameMs = 1000.0 / 30;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var next = 0.0;
+        while (!ct.IsCancellationRequested)
         {
-            while (!ct.IsCancellationRequested)
+            if (!engine.LightsAnimated)
             {
-                await Task.Delay(engine.LightsAnimated ? 50 : 500, ct).ConfigureAwait(false);
-                if (!engine.LightsAnimated) continue;
-                try { engine.TickLights(DateTimeOffset.UtcNow); }
-                catch (Exception e) { log.LogDebug("Lighting frame failed: {Message}", e.Message); }
+                if (ct.WaitHandle.WaitOne(300)) return;
+                next = clock.Elapsed.TotalMilliseconds;
+                continue;
             }
+            try { engine.TickLights(DateTimeOffset.UtcNow); }
+            catch (Exception e) { log.LogDebug("Lighting frame failed: {Message}", e.Message); }
+            next += frameMs;
+            var wait = next - clock.Elapsed.TotalMilliseconds;
+            // Running behind (slow USB): don't try to catch up with a burst of frames.
+            if (wait < 1) { next = clock.Elapsed.TotalMilliseconds; wait = 1; }
+            if (ct.WaitHandle.WaitOne((int)wait)) return;
         }
-        catch (OperationCanceledException) { /* stopping */ }
     }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        _ = Task.Run(() => LightLoopAsync(ct), ct);
+        new Thread(() => LightLoop(ct)) { IsBackground = true, Name = "Aircurve lighting" }.Start();
         var interval = store.Current.PollIntervalMs;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(interval));
         do

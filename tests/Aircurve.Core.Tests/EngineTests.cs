@@ -326,8 +326,8 @@ public class LightEffectTests
         Assert.True(e.LightsAnimated);
         var before = light.Frames;
         for (var ms = 10; ms <= 500; ms += 10) e.TickLights(t.AddMilliseconds(ms));
-        // The simulated hub takes 20 frames a second.
-        Assert.InRange(light.Frames - before, 9, 11);
+        // The simulated hub takes 30 frames a second.
+        Assert.InRange(light.Frames - before, 14, 16);
         Assert.Equal(48, e.Lights[0].Leds!.Count);
     }
 }

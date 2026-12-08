@@ -65,6 +65,9 @@ builder.Services.AddHostedService<EngineHost>();
 builder.Services.AddSingleton<Updater>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Updater>());
 
+// Windows normally wakes sleeping threads only every 15 ms, which makes lighting frames uneven.
+if (OperatingSystem.IsWindows()) TimerResolution.Raise();
+
 var app = builder.Build();
 
 // A web page in a browser could otherwise POST to localhost. Requiring a custom header
@@ -162,3 +165,10 @@ string? GetArg(string name)
 
 record ProfileRequest(string? Name);
 record ManualRequest(string Name, bool Manual, float Percent);
+
+static partial class TimerResolution
+{
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint milliseconds);
+    public static void Raise() { try { TimeBeginPeriod(1); } catch { /* smoother lighting is a nice-to-have */ } }
+}

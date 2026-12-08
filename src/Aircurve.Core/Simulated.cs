@@ -98,9 +98,9 @@ public sealed class SimulatedLighting : ILighting
     public bool Connected { get; private set; }
     public IReadOnlyList<LightDeviceInfo> Devices { get; } =
     [
-        new(0, "Lian Li UNI HUB port 1", "Fans", 48, 48, 20),
-        new(1, "Lian Li UNI HUB port 2", "Fans", 48, 48, 20),
-        new(2, "Lian Li UNI HUB port 3", "Fans", 16, 16, 20),
+        new(0, "Lian Li UNI HUB port 1", "Fans", 48, 48, 30),
+        new(1, "Lian Li UNI HUB port 2", "Fans", 48, 48, 30),
+        new(2, "Lian Li UNI HUB port 3", "Fans", 16, 16, 30),
         new(3, "NZXT Kraken", "Cooler", 9),
     ];
     public void TryConnect() => Connected = true;

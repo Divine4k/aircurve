@@ -36,8 +36,12 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     /// <summary>Speed used when Aircurve lets go of a port, so fans never stay stuck on a slow speed.</summary>
     public const float ReleasePercent = 70;
     private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan FanCountEvery = TimeSpan.FromSeconds(2);
 
     private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
+    // Fan speeds and lighting frames come from different threads and share one USB device.
+    private readonly object _sync = new();
+    private readonly DateTimeOffset[] _fanCountSent = new DateTimeOffset[Ports];
     private IHidDevice? _dev;
     private DateTimeOffset _lastAttempt = DateTimeOffset.MinValue;
     private readonly float?[] _rpm = new float?[Ports];
@@ -65,7 +69,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         return id.StartsWith(prefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(prefix.Length), out port) && port is >= 0 and < Ports;
     }
 
-    public void Open() => TryOpen();
+    public void Open() { lock (_sync) OpenCore(); }
+
+    private void OpenCore() => TryOpen();
 
     private void TryOpen()
     {
@@ -125,7 +131,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         Send([ReportId, 0x10, _model.ModeCommand, b], pauseMs: 200);
     }
 
-    public void Update()
+    public void Update() { lock (_sync) UpdateCore(); }
+
+    private void UpdateCore()
     {
         var cfg = settings();
         if (_dev == null)
@@ -217,7 +225,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
 
     public static byte SpeedByte(float percent) => SpeedByte(Sl, percent);
 
-    public void SetControl(string controlId, float percent)
+    public void SetControl(string controlId, float percent) { lock (_sync) SetControlCore(controlId, percent); }
+
+    private void SetControlCore(string controlId, float percent)
     {
         if (!TryPort(controlId, "control", out var port)) throw new InvalidOperationException($"control '{controlId}' not found");
         if (_dev == null) throw new InvalidOperationException("the Lian Li hub is not connected");
@@ -238,7 +248,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         }
     }
 
-    public void ReleaseControl(string controlId)
+    public void ReleaseControl(string controlId) { lock (_sync) ReleaseControlCore(controlId); }
+
+    private void ReleaseControlCore(string controlId)
     {
         if (_dev == null || !TryPort(controlId, "control", out var port)) return;
         try
@@ -251,7 +263,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
 
     // ----- lighting -----
 
-    public IEnumerable<ILightDevice> Discover()
+    public IEnumerable<ILightDevice> Discover() { lock (_sync) return DiscoverCore().ToList(); }
+
+    private IEnumerable<ILightDevice> DiscoverCore()
     {
         // Lighting commands are known for the SL and the V2 hubs.
         if (_dev == null || _model.Lights == LightKind.None) yield break;
@@ -307,21 +321,25 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         return packet;
     }
 
-    private void SetPortLeds(int port, ReadOnlySpan<Rgb> leds)
+    private void SetPortLeds(int port, ReadOnlySpan<Rgb> leds) { lock (_sync) SetPortLedsCore(port, leds); }
+
+    private void SetPortLedsCore(int port, ReadOnlySpan<Rgb> leds)
     {
         if (_dev == null) throw new InvalidOperationException("the Lian Li hub is not connected");
         try
         {
             if (!_lightsReady) PrepareLights();
-            if (_model.Lights == LightKind.V2)
+            if (_model.Lights == LightKind.V2 && DateTimeOffset.UtcNow - _fanCountSent[port] > FanCountEvery)
             {
-                // The V2 hub is told how many fans the colors are for before every frame.
+                // The V2 hub needs to know how many fans the colors are for. Repeating it now and
+                // then (not on every frame) keeps animations fast and still recovers if the hub forgets.
                 var fans = Math.Clamp((leds.Length + LedsPerFan - 1) / LedsPerFan, 1, _model.MaxFans);
-                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 5);
+                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 2);
+                _fanCountSent[port] = DateTimeOffset.UtcNow;
             }
-            Send(ColorPacket(_model, port, leds), pauseMs: 5);
+            Send(ColorPacket(_model, port, leds), pauseMs: 1);
             // Static color, full brightness.
-            Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: 5);
+            Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: 1);
         }
         catch
         {
@@ -341,12 +359,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try { _dev?.Dispose(); } catch { /* already gone */ }
         _dev = null;
         _lightsReady = false;
+        Array.Clear(_fanCountSent);
         Array.Clear(_rpm);
         Array.Clear(_duty);
         Array.Clear(_manual);
     }
 
-    public void Dispose() => Drop();
+    public void Dispose() { lock (_sync) Drop(); }
 
     private sealed class PortLight(LianLiUniHub hub, int port, int fans) : ILightDevice
     {
@@ -354,7 +373,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         public string Type => "Fans";
         public int LedCount => fans * LedsPerFan;
         public int FrameLeds => fans * LedsPerFan;
-        public int MaxFps => 20;
+        public int MaxFps => 30;
         public void SetColor(Rgb color) => hub.SetPortColor(port, fans, color);
         public void SetLeds(ReadOnlySpan<Rgb> leds) => hub.SetPortLeds(port, leds);
     }
