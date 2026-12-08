@@ -52,6 +52,11 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private DateTimeOffset _lastLightConnect = DateTimeOffset.MinValue;
     private DateTimeOffset? _lastTick;
     private bool _emergency;
+    private float _dt = 1;
+    // Profiles that switch on by load: since when the load has been high or low, and whether they are on.
+    private readonly Dictionary<string, (DateTimeOffset? BusySince, DateTimeOffset? CalmSince, bool On)> _auto = new();
+    private static readonly TimeSpan AutoOnAfter = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan AutoOffAfter = TimeSpan.FromSeconds(90);
     private string? _manualProfile;
     private EngineState? _state;
 
@@ -79,6 +84,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
             var warnings = new List<string>();
             var dt = _lastTick is { } last ? (float)Math.Clamp((now - last).TotalSeconds, 0.05, 5) : 1f;
             _lastTick = now;
+            _dt = dt;
 
             try { hardware.Update(); }
             catch (Exception e) { warnings.Add($"Reading sensors failed: {e.Message}"); }
@@ -90,7 +96,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 try { _running = processes.RunningProcessNames(); } catch { /* keep last list */ }
                 _lastProcessScan = now;
             }
-            var (profileName, profile, profileReason) = PickProfile(cfg);
+            var (profileName, profile, profileReason) = PickProfile(cfg, now);
             if (_manualProfile != null && !cfg.Profiles.ContainsKey(_manualProfile)) _manualProfile = null;
 
             // Emergency: any listed sensor at the limit sends every fan to full speed.
@@ -158,15 +164,32 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         return result;
     }
 
-    private (string, Profile?, string) PickProfile(AircurveConfig cfg)
+    private (string, Profile?, string) PickProfile(AircurveConfig cfg, DateTimeOffset now)
     {
+        // Load triggers are tracked even while a profile is locked, so Automatic is right the moment it returns.
+        foreach (var (name, p) in cfg.Profiles)
+        {
+            if (string.IsNullOrEmpty(p.AutoSensor) || hardware.Read(p.AutoSensor) is not { } load) { _auto.Remove(name); continue; }
+            var a = _auto.GetValueOrDefault(name);
+            // On after the load has stayed high for a while; off only after it has stayed clearly lower for longer,
+            // so a loading screen or a menu does not flip the fans back and forth.
+            if (load >= p.AutoAbove) { a.BusySince ??= now; a.CalmSince = null; }
+            else if (load < p.AutoAbove * 0.5f) { a.CalmSince ??= now; a.BusySince = null; }
+            else { a.BusySince = null; a.CalmSince = null; }
+            if (!a.On && a.BusySince is { } busy && now - busy >= AutoOnAfter) a.On = true;
+            if (a.On && a.CalmSince is { } calm && now - calm >= AutoOffAfter) a.On = false;
+            _auto[name] = a;
+        }
         if (_manualProfile != null && cfg.Profiles.TryGetValue(_manualProfile, out var manual)) return (_manualProfile, manual, "manual");
         var auto = cfg.Profiles
-            .Where(kv => kv.Value.Processes.Any(p => _running.Contains(Normalize(p))))
+            .Where(kv => kv.Value.Processes.Any(p => _running.Contains(Normalize(p))) || (_auto.TryGetValue(kv.Key, out var a) && a.On))
             .OrderByDescending(kv => kv.Value.Priority)
             .FirstOrDefault();
         if (auto.Value != null)
-            return (auto.Key, auto.Value, "app:" + auto.Value.Processes.First(p => _running.Contains(Normalize(p))));
+        {
+            var app = auto.Value.Processes.FirstOrDefault(p => _running.Contains(Normalize(p)));
+            return (auto.Key, auto.Value, app != null ? "app:" + app : "load");
+        }
         return cfg.Profiles.TryGetValue(cfg.DefaultProfile, out var def) ? (cfg.DefaultProfile, def, "default") : ("", null, "default");
     }
 
@@ -191,6 +214,8 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         if (manual)
         {
             target = Math.Clamp(fan.ManualPercent, 0, 100);
+            // A pump must never be stopped by a slip of the slider.
+            if (IsPump(fan)) target = Math.Max(target, Math.Min(fan.MinPercent, 30));
             if (curve != null) temp = Ask(cfg, curve, curveName, rt, remember: false).Temperature;
             rt.Held.Clear();
         }
@@ -231,6 +256,9 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
         // Spin-up kick when a stopped fan starts.
         var sent = applied;
+        // Exactly 0 means "stop" to hardware that can. Only a fan that is allowed to stop, or one the user
+        // set to 0 by hand, ever gets it.
+        if (sent < 1 && !manual && !fan.AllowStop && !failSafe) sent = 1;
         if (rt.Applied == 0 && applied > 0 && rt.Initialized) rt.SpinUpUntil = now + SpinUpTime;
         if (rt.SpinUpUntil > now) sent = Math.Max(applied, fan.StartPercent ?? 50);
 
@@ -468,11 +496,16 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         if (!curve.IsMix)
         {
             var temp = Resolve(cfg, curve.Sensor);
-            if (temp is not { } t) return (null, null, curve.Sensor);
+            if (temp is not { } actual) return (null, null, curve.Sensor);
+            // Smoothing: the curve looks at a running average, so a two second spike moves nothing.
+            var t = actual;
+            if (curve.SmoothSeconds > 0 && rt.Smooth.TryGetValue(name, out var average))
+                t = average + (actual - average) * (1 - MathF.Exp(-_dt / curve.SmoothSeconds));
+            if (remember) rt.Smooth[name] = t;
             // Hysteresis: speed up at once, slow down only after a real drop.
             if (!rt.Held.TryGetValue(name, out var held) || t > held || t <= held - curve.Hysteresis) held = t;
             if (remember) rt.Held[name] = held;
-            return (curve.Evaluate(held), t, null);
+            return (curve.Evaluate(held), actual, null);
         }
         var answers = new List<(float Percent, float? Temperature)>();
         foreach (var member in curve.Combine)
@@ -491,9 +524,13 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         };
     }
 
+    private static bool IsPump(FanConfig fan) =>
+        fan.Control.Contains("pump", StringComparison.OrdinalIgnoreCase) || fan.Name.Contains("pump", StringComparison.OrdinalIgnoreCase);
+
     private sealed class FanRuntime
     {
         public readonly Dictionary<string, float> Held = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, float> Smooth = new(StringComparer.OrdinalIgnoreCase);
         public float Applied;
         public bool Initialized;
         public DateTimeOffset SpinUpUntil;

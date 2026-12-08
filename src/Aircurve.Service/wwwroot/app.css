@@ -218,3 +218,10 @@ details.more[open] summary { margin-bottom: 10px; }
 .members { display: flex; flex-direction: column; gap: 6px; }
 .member { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font-size: 13px; }
 .member > span:first-child { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+
+/* rename a fan on its card */
+.fan-head .rename { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: text; text-align: left; }
+.fan-head .rename > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fan-head .rename .pen { color: var(--faint); font-size: 12px; opacity: 0; }
+.fan-head .rename:hover .pen, .fan-head .rename:focus-visible .pen { opacity: 1; }
+.fan-head .name-edit { flex: 1; min-width: 0; font-weight: 600; padding: 3px 7px; }

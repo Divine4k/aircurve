@@ -34,7 +34,7 @@ public static class StarterConfig
                 Enabled = !LeaveAlone(ctl, sensors),
             });
         }
-        ApplyTuned(c, controls);
+        ApplyTuned(c, controls, sensors);
         c.DefaultProfile = "Balanced";
 
         if (c.Mixes.ContainsKey("CPU or GPU"))
@@ -51,7 +51,7 @@ public static class StarterConfig
         return c;
     }
 
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     public static readonly string[] Modes = ["Silent", "Balanced", "Gaming"];
 
@@ -68,7 +68,7 @@ public static class StarterConfig
     /// - Pump curves keep the pump quiet until the liquid really warms up.
     /// Curves with these names are replaced; anything else in the config is kept.
     /// </summary>
-    public static void ApplyTuned(AircurveConfig c, IReadOnlyList<ControlInfo> controls)
+    public static void ApplyTuned(AircurveConfig c, IReadOnlyList<ControlInfo> controls, IReadOnlyList<SensorInfo> sensors)
     {
         var liquid = c.Mixes.ContainsKey("Liquid");
         var cpu = c.Mixes.ContainsKey("CPU") ? "CPU" : c.Mixes.Keys.FirstOrDefault() ?? "";
@@ -79,7 +79,7 @@ public static class StarterConfig
             : [[(50, 20), (65, 35), (78, 60), (88, 100)], [(45, 30), (60, 45), (72, 70), (85, 100)], [(40, 45), (55, 60), (68, 85), (80, 100)]];
         (float, float)[][] card = [[(50, 20), (62, 35), (72, 60), (82, 100)], [(45, 30), (58, 45), (68, 70), (78, 100)], [(40, 45), (55, 60), (65, 85), (73, 100)]];
         (float, float)[][] pump = liquid
-            ? [[(40, 60), (46, 75), (50, 100)], [(38, 70), (44, 85), (48, 100)], [(35, 85), (42, 100)]]
+            ? [[(40, 60), (46, 75), (50, 100)], [(38, 70), (44, 85), (48, 100)], [(38, 80), (46, 100)]]
             : [[(50, 60), (75, 80), (85, 100)], [(45, 70), (70, 85), (80, 100)], [(40, 85), (65, 100)]];
 
         for (var m = 0; m < Modes.Length; m++)
@@ -88,12 +88,12 @@ public static class StarterConfig
             var coolerCurve = Curve(liquid ? "Liquid" : cpu, cooler[m]);
             // Liquid moves slowly, so gentle ramps cost nothing. A CPU reading jumps about, so there the
             // ramp up is slow on purpose: a two second spike should not be heard.
-            (coolerCurve.Hysteresis, coolerCurve.RampUpPerSecond, coolerCurve.RampDownPerSecond) = liquid ? (1, 5, 2) : (4, m == 2 ? 10 : 4, 2);
+            (coolerCurve.Hysteresis, coolerCurve.RampUpPerSecond, coolerCurve.RampDownPerSecond, coolerCurve.SmoothSeconds) = liquid ? (1, 5, 2, 0) : (3, m == 2 ? 12 : 6, 2, m == 2 ? 6 : 12);
             c.Curves[$"Cooler {mode}"] = coolerCurve;
             if (gpu)
             {
                 var cardCurve = Curve("GPU", card[m]);
-                (cardCurve.Hysteresis, cardCurve.RampUpPerSecond, cardCurve.RampDownPerSecond) = (3, m == 2 ? 12 : 6, 3);
+                (cardCurve.Hysteresis, cardCurve.RampUpPerSecond, cardCurve.RampDownPerSecond, cardCurve.SmoothSeconds) = (3, m == 2 ? 12 : 6, 3, 4);
                 c.Curves[$"GPU {mode}"] = cardCurve;
                 c.Curves[$"Case {mode}"] = new FanCurve { Mix = true, Combine = { $"GPU {mode}", $"Cooler {mode}" }, Function = MixMode.Max, RampUpPerSecond = m == 2 ? 12 : 6, RampDownPerSecond = 3 };
             }
@@ -113,6 +113,8 @@ public static class StarterConfig
         {
             var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
             if (ctl != null && IsPump(ctl)) return "Pump";
+            // The card's own fans only care about the card.
+            if (ctl != null && gpu && ctl.HardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase)) return "GPU";
             if (ctl is { HardwareType: "FanHub" } && ctl.Name.EndsWith(" 1")) return "Cooler";
             if (ctl != null && ctl.Name.Equals("CPU Fan", StringComparison.OrdinalIgnoreCase)) return "Cooler";
             return "Case";
@@ -123,6 +125,11 @@ public static class StarterConfig
             if (!c.Profiles.TryGetValue(mode, out var profile)) c.Profiles[mode] = profile = new Profile { Priority = mode == "Gaming" ? 10 : 0 };
             foreach (var fan in c.Fans) profile.FanCurves[fan.Name] = $"{Kind(fan)} {mode}";
         }
+        // Gaming switches itself on while the graphics card is busy, and off again a while after it calms down.
+        var gpuLoad = sensors.FirstOrDefault(x => x.Kind == SensorKind.Load && x.HardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase) && x.Name == "GPU Core");
+        if (gpuLoad != null && c.Profiles.TryGetValue("Gaming", out var gaming) && string.IsNullOrEmpty(gaming.AutoSensor))
+            (gaming.AutoSensor, gaming.AutoAbove) = (gpuLoad.Id, 70);
+
         // The curves of earlier versions go once nothing uses them any more.
         foreach (var old in new[] { "Quiet", "Balanced", "Performance", "Pump", "Pump quiet" })
             if (c.Fans.All(f => f.Curve != old) && c.Profiles.Values.All(p => !p.FanCurves.ContainsValue(old))
@@ -152,8 +159,8 @@ public static class StarterConfig
                 var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
                 if (ctl != null && LeaveAlone(ctl, sensors)) fan.Enabled = false;
             }
-        // Version 3 brought the tuned curves and profiles.
-        ApplyTuned(c, controls);
+        // Version 3 brought the tuned curves and profiles, version 4 smoothing and the load trigger.
+        ApplyTuned(c, controls, sensors);
         c.Version = CurrentVersion;
         return true;
     }

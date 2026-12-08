@@ -140,6 +140,21 @@ api.MapPost("/fans/manual", (ManualRequest body) =>
     store.Save(cfg);
     return Results.Ok(new { fan.Name, fan.Manual, fan.ManualPercent });
 });
+// Renaming a fan is applied at once, like a manual speed. Profiles follow the new name.
+api.MapPost("/fans/rename", (RenameRequest body) =>
+{
+    var to = (body.To ?? "").Trim();
+    if (to.Length is 0 or > 60) return Results.BadRequest(new { errors = new[] { "The name must be 1 to 60 characters." } });
+    var cfg = ConfigJson.Deserialize(ConfigJson.Serialize(store.Current));
+    var fan = cfg.Fans.FirstOrDefault(f => f.Name.Equals(body.Name, StringComparison.OrdinalIgnoreCase));
+    if (fan == null) return Results.NotFound();
+    if (cfg.Fans.Any(f => f != fan && f.Name.Equals(to, StringComparison.OrdinalIgnoreCase))) return Results.BadRequest(new { errors = new[] { $"Another fan is already called '{to}'." } });
+    foreach (var p in cfg.Profiles.Values)
+        if (p.FanCurves.Remove(fan.Name, out var curve)) p.FanCurves[to] = curve;
+    fan.Name = to;
+    store.Save(cfg);
+    return Results.Ok(new { fan.Name });
+});
 // What Aircurve's own USB drivers can see. Handy when a device doesn't show up.
 api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
 {
@@ -209,6 +224,7 @@ string? GetArg(string name)
 
 record ProfileRequest(string? Name);
 record ManualRequest(string Name, bool Manual, float Percent);
+record RenameRequest(string Name, string? To);
 
 static partial class TimerResolution
 {

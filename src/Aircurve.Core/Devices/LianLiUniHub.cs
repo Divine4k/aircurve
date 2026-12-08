@@ -275,7 +275,8 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try
         {
             if (!_manual[port]) { SetPortMode(port, manual: true); _manual[port] = true; }
-            Send([ReportId, (byte)(0x20 + port), 0x00, SpeedByte(_model, percent)], pauseMs: 50);
+            // Exactly 0 asks for 0 RPM. Whether the fans really stop is up to the hub; if not they stay at their slowest.
+            Send([ReportId, (byte)(0x20 + port), 0x00, percent <= 0 ? (byte)0 : SpeedByte(_model, percent)], pauseMs: 50);
             _duty[port] = percent;
         }
         catch (Exception e)

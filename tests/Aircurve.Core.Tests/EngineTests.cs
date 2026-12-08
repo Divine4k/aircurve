@@ -292,6 +292,66 @@ public class EngineTests
     }
 
     [Fact]
+    public void A_smoothed_curve_ignores_a_short_spike_but_follows_a_lasting_rise()
+    {
+        var (engine, hw, _, cfg) = Make();
+        cfg.Curves["c"] = new FanCurve { Sensor = "cpu", Points = { new(40, 20), new(80, 100) }, Hysteresis = 0, SmoothSeconds = 10, RampUpPerSecond = 100, RampDownPerSecond = 100 };
+        hw.Values["cpu"] = 40; hw.Values["gpu"] = 30;
+        engine.Tick(T0);
+        Assert.Equal(25, hw.Set["ctl"], 1);              // 20 % from the curve, lifted to the fan's minimum
+        hw.Values["cpu"] = 80;                            // a two second spike
+        engine.Tick(T0.AddSeconds(1));
+        engine.Tick(T0.AddSeconds(2));
+        Assert.InRange(hw.Set["ctl"], 25, 40);
+        Assert.Equal(80, engine.State!.Fans[0].Temperature);   // the card still shows the real reading
+        for (var i = 3; i < 60; i++) engine.Tick(T0.AddSeconds(i));
+        Assert.InRange(hw.Set["ctl"], 97, 100);
+    }
+
+    [Fact]
+    public void A_profile_can_switch_on_while_a_load_sensor_stays_busy()
+    {
+        var (engine, hw, _, cfg) = Make();
+        cfg.Profiles["Game"].Processes.Clear();
+        cfg.Profiles["Game"].AutoSensor = "gpuload";
+        cfg.Profiles["Game"].AutoAbove = 70;
+        hw.Values["gpuload"] = 95;
+        engine.Tick(T0);
+        engine.Tick(T0.AddSeconds(10));
+        Assert.Equal("Normal", engine.State!.ActiveProfile);     // not yet: it has to last
+        engine.Tick(T0.AddSeconds(16));
+        Assert.Equal("Game", engine.State!.ActiveProfile);
+        Assert.Equal("load", engine.State.ProfileReason);
+        hw.Values["gpuload"] = 50;                                // a menu: neither busy nor idle
+        engine.Tick(T0.AddSeconds(200));
+        Assert.Equal("Game", engine.State!.ActiveProfile);
+        hw.Values["gpuload"] = 5;
+        engine.Tick(T0.AddSeconds(201));
+        engine.Tick(T0.AddSeconds(250));
+        Assert.Equal("Game", engine.State!.ActiveProfile);
+        engine.Tick(T0.AddSeconds(292));
+        Assert.Equal("Normal", engine.State!.ActiveProfile);
+    }
+
+    [Fact]
+    public void Only_a_manual_zero_or_a_fan_allowed_to_stop_sends_a_true_zero()
+    {
+        var (engine, hw, _, cfg) = Make();
+        cfg.Curves["c"] = new FanCurve { Sensor = "cpu", Points = { new(40, 0), new(80, 100) }, RampUpPerSecond = 100, RampDownPerSecond = 100 };
+        cfg.Fans[0].MinPercent = 0;
+        hw.Values["cpu"] = 30;
+        engine.Tick(T0);
+        Assert.Equal(1, hw.Set["ctl"], 1);
+        cfg.Fans[0].Manual = true; cfg.Fans[0].ManualPercent = 0;
+        engine.Tick(T0.AddSeconds(1));
+        Assert.Equal(0, hw.Set["ctl"]);
+        // A pump is never stopped by hand.
+        cfg.Fans[0].Name = "Pump"; cfg.Fans[0].MinPercent = 50;
+        engine.Tick(T0.AddSeconds(2));
+        Assert.Equal(30, hw.Set["ctl"]);
+    }
+
+    [Fact]
     public void A_mix_curve_cannot_combine_missing_curves_or_other_mixes()
     {
         var cfg = Config();

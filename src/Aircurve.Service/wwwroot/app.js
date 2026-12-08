@@ -182,6 +182,7 @@ const lockProfile = (name) => api.send("POST", "profile", { name }).then(poll).t
 function profileWhy() {
   const r = state.profileReason ?? "default";
   if (r === "manual") return "locked by you until you pick Automatic";
+  if (r === "load") return "switched on automatically because the PC is working hard";
   if (r.startsWith("app:")) return `switched on automatically because ${r.slice(4)} is open`;
   return "automatic: your everyday profile, since none of the listed apps is open";
 }
@@ -237,7 +238,14 @@ function buildOverview() {
       } }, label);
     return h("div", { class: "fan", "data-fan": f.name },
       h("div", { class: "fan-head" },
-        h("div", { class: "name", title: f.name }, f.name),
+        h("button", { class: "name rename", title: "Click to rename", onclick: (e) => {
+          const input = h("input", { type: "text", class: "name-edit", value: f.name, maxlength: 60, "aria-label": "Fan name" });
+          let done = false;
+          const finish = (keep) => { if (done) return; done = true; const to = input.value.trim(); if (keep && to && to !== f.name) renameFanNow(f.name, to); else { ovKey = ""; renderOverview(); } };
+          input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") finish(true); if (ev.key === "Escape") finish(false); });
+          input.addEventListener("blur", () => finish(true));
+          e.currentTarget.replaceWith(input); input.focus(); input.select();
+        } }, h("span", {}, f.name), h("span", { class: "pen", "aria-hidden": "true" }, "✎")),
         h("div", { class: "seg" }, mode("Auto", false), mode("Manual", true))),
       h("div", { class: "fan-read" },
         h("span", { class: "big num" }, h("span", { "data-pct": "" }), h("small", {}, "%")),
@@ -304,6 +312,21 @@ async function setManual(name, manual, percent) {
     const f = cfg?.fans.find((x) => x.name === name);
     if (f) { f.manual = manual; f.manualPercent = percent; }
   }
+  await poll();
+}
+// A new name is applied at once too. Profiles follow it.
+async function renameFanNow(name, to) {
+  const r = await api.send("POST", "fans/rename", { name, to });
+  if (!r.ok) {
+    const why = await r.json().catch(() => null);
+    alertBar(why?.errors?.[0] ?? "Could not rename that fan.");
+  } else for (const cfg of [saved, draft]) {
+    const f = cfg?.fans.find((x) => x.name === name);
+    if (!f) continue;
+    for (const p of Object.values(cfg.profiles)) if (name in p.fanCurves) { p.fanCurves[to] = p.fanCurves[name]; delete p.fanCurves[name]; }
+    f.name = to;
+  }
+  ovKey = "";
   await poll();
 }
 const slideTimers = {};
@@ -495,6 +518,7 @@ function renderCurves() {
       mix ? field("Takes the", select([["max", "Highest of its curves"], ["min", "Lowest of its curves"], ["average", "Average of its curves"]], c.function, (v) => (c.function = v)))
         : field("Follows", h("select", { onchange: (e) => { c.sensor = e.target.value; changed(); render(); } }, sensorOptions(c.sensor))),
       mix ? null : field("Hysteresis °C", num(c.hysteresis, (v) => (c.hysteresis = v), { min: 0, max: 15 })),
+      mix ? null : h("label", { class: "f", title: "The curve looks at the average temperature over this many seconds, so a short spike does not rev the fans. 0 follows the reading directly." }, "Smoothing s", num(c.smoothSeconds ?? 0, (v) => (c.smoothSeconds = v), { min: 0, max: 120 })),
       field("Speed up %/s", num(c.rampUpPerSecond, (v) => (c.rampUpPerSecond = v), { min: 1, max: 100 })),
       field("Slow down %/s", num(c.rampDownPerSecond, (v) => (c.rampDownPerSecond = v), { min: 1, max: 100 }))),
     mix ? h("div", {},
@@ -616,7 +640,8 @@ async function resetCurves(only) {
     for (const mode of ["Silent", "Balanced", "Gaming"]) {
       const from = defaults.profiles[mode];
       if (!from) continue;
-      draft.profiles[mode] ??= { fanCurves: {}, processes: [], priority: from.priority };
+      draft.profiles[mode] ??= { fanCurves: {}, processes: [], priority: from.priority, autoSensor: null, autoAbove: 60, lighting: null };
+      if (!draft.profiles[mode].autoSensor && from.autoSensor) { draft.profiles[mode].autoSensor = from.autoSensor; draft.profiles[mode].autoAbove = from.autoAbove; }
       for (const [fan, curve] of Object.entries(from.fanCurves)) { const f = mine(fan); if (f && draft.curves[curve]) draft.profiles[mode].fanCurves[f.name] = curve; }
     }
   }
@@ -630,8 +655,8 @@ function addCurve(mix) {
   while (draft.curves[n]) n = `${stem} ${i++}`;
   const sensor = Object.keys(draft.mixes)[0] || "";
   draft.curves[n] = mix
-    ? { sensor: "", points: [], hysteresis: 2, rampUpPerSecond: 8, rampDownPerSecond: 3, combine: [], function: "max", mix: true }
-    : { sensor, points: [{ temperature: 35, percent: 30 }, { temperature: 60, percent: 50 }, { temperature: 80, percent: 100 }], hysteresis: 2, rampUpPerSecond: 25, rampDownPerSecond: 6, combine: [], function: "max", mix: false };
+    ? { sensor: "", points: [], hysteresis: 2, rampUpPerSecond: 8, rampDownPerSecond: 3, smoothSeconds: 0, combine: [], function: "max", mix: true }
+    : { sensor, points: [{ temperature: 35, percent: 30 }, { temperature: 60, percent: 50 }, { temperature: 80, percent: 100 }], hysteresis: 2, rampUpPerSecond: 25, rampDownPerSecond: 6, smoothSeconds: 0, combine: [], function: "max", mix: false };
   ui.curve = n; ui.curveOpen = !mix; changed(); render();
 }
 function renameCurve(from, to) {
@@ -1095,6 +1120,13 @@ function renderProfiles() {
         group("Pumps follow", draft.fans.filter(isPump)),
         field("Switch to it automatically while these apps are open (comma separated, e.g. cs2, Cyberpunk2077)",
           h("input", { type: "text", style: "width:420px", value: p.processes.join(", "), placeholder: "none", oninput: (e) => { p.processes = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); changed(); } }))),
+      h("div", { class: "fields", style: "margin:12px 0 4px" },
+        field("Also switch to it by itself while this stays busy", h("select", { onchange: (e) => { p.autoSensor = e.target.value || null; changed(); render(); } },
+          h("option", { value: "", selected: !p.autoSensor }, "Never"),
+          hardware.sensors.filter((x) => x.kind === "load" && /^(GPU Core|CPU Total)$/.test(x.name) || x.id === p.autoSensor)
+            .map((x) => h("option", { value: x.id, selected: x.id === p.autoSensor }, `${x.hardware} · ${x.name} load`)))),
+        p.autoSensor ? field("Busy means above %", num(p.autoAbove ?? 60, (v) => (p.autoAbove = v), { min: 5, max: 100 })) : null,
+        p.autoSensor ? h("span", { class: "hint", style: "margin:0;align-self:end;max-width:360px" }, "It switches on after 15 seconds of that, and back about a minute and a half after things calm down.") : null),
       h("details", { class: "more" },
         h("summary", {}, "More: a different curve per fan, priority, own lighting"),
         h("table", { class: "t", style: "max-width:640px" },
@@ -1115,7 +1147,7 @@ function renderProfiles() {
       h("div", {}, "Running now: ", h("strong", {}, running || "none"), state ? ` · ${profileWhy()}` : ""),
       h("p", { class: "hint", style: "margin:8px 0 0" }, "A profile says which curve the fans follow. On Automatic, Aircurve uses the profile whose app is open, and otherwise your everyday profile. “Use now” or the buttons at the top right lock one profile until you choose Automatic again. Switching is instant; changes you make to a profile here apply after Save.")),
     cards,
-    h("button", { class: "ghost", onclick: () => { let n = "New profile", i = 2; while (draft.profiles[n]) n = `New profile ${i++}`; draft.profiles[n] = { fanCurves: {}, processes: [], priority: 0, lighting: null }; changed(); render(); } }, "+ Add profile"));
+    h("button", { class: "ghost", onclick: () => { let n = "New profile", i = 2; while (draft.profiles[n]) n = `New profile ${i++}`; draft.profiles[n] = { fanCurves: {}, processes: [], priority: 0, autoSensor: null, autoAbove: 60, lighting: null }; changed(); render(); } }, "+ Add profile"));
 }
 
 // ---------- sensors & mixes ----------

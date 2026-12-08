@@ -113,6 +113,8 @@ public sealed class FanCurve
     public float Hysteresis { get; set; } = 2;
     public float RampUpPerSecond { get; set; } = 25;
     public float RampDownPerSecond { get; set; } = 6;
+    /// <summary>Seconds over which the temperature is averaged before the curve looks at it. 0 follows it directly.</summary>
+    public float SmoothSeconds { get; set; }
     /// <summary>A mix curve has no points of its own: it combines the speeds these other curves ask for.</summary>
     public List<string> Combine { get; set; } = new();
     public MixMode Function { get; set; } = MixMode.Max;
@@ -170,6 +172,9 @@ public sealed class Profile
     /// <summary>Process names (no .exe) that switch this profile on automatically.</summary>
     public List<string> Processes { get; set; } = new();
     public int Priority { get; set; }
+    /// <summary>A load sensor (0 to 100 %) that switches this profile on by itself while it stays busy.</summary>
+    public string? AutoSensor { get; set; }
+    public float AutoAbove { get; set; } = 60;
     /// <summary>Replaces the global lighting rules while this profile is active.</summary>
     public List<LightRule>? Lighting { get; set; }
 }
@@ -236,6 +241,7 @@ public static class ConfigValidator
                 if (curve.Points.Count == 0) errors.Add($"Curve '{name}' has no points.");
             }
             if (curve.Points.Any(p => p.Percent is < 0 or > 100)) errors.Add($"Curve '{name}' has a point outside 0-100%.");
+            if (curve.SmoothSeconds is < 0 or > 120 || float.IsNaN(curve.SmoothSeconds)) errors.Add($"Curve '{name}': smoothing must be between 0 and 120 seconds.");
             if (curve.Hysteresis < 0 || curve.RampUpPerSecond <= 0 || curve.RampDownPerSecond <= 0)
                 errors.Add($"Curve '{name}' needs a positive ramp and a hysteresis of 0 or more.");
         }
