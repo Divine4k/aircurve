@@ -807,7 +807,7 @@ function renderLighting() {
 
   // Four ways of sending colors to the fan hub. The hub can't report what it showed, so the person judges.
   const fanTest = has("lian li") ? h("div", { class: "card" },
-    h("div", { class: "hint", style: "margin:0 0 12px" }, "Each test plays a rainbow moving around the fans for 6 seconds, from fastest (Test 1) to slowest (Test 4). Watch the fans and note which tests move smoothly. Fan speeds hold still during a test, and your saved lighting comes back after."),
+    h("div", { class: "hint", style: "margin:0 0 12px" }, "Each test plays a rainbow moving around the fans for 6 seconds. All four are faster than the one that looked best last time; they differ in where the hub is given time to catch up. Watch the fans and note which tests look clean and smooth, and which glitch or stutter. Your saved lighting comes back after."),
     h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [1, 2, 3, 4].map((n) =>
       h("button", { class: "small", disabled: fanTestBusy, onclick: async () => {
         fanTestBusy = true; fanTestResults[n] = "Running, watch the fans…"; render();

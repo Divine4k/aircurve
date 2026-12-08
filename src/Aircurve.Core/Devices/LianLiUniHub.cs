@@ -435,15 +435,15 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         }
     }
 
-    /// <summary>Pause after each packet of a frame. Three packets per fan group, so 2 ms keeps four groups near 25 frames a second.</summary>
-    private const int FramePauseMs = 2;
+    /// <summary>Pause after each packet of a frame. Three packets per fan group, and a real hub garbled frames sent with shorter pauses.</summary>
+    private const int FramePauseMs = 6;
 
     public sealed record LightTestResult(bool Ok, string Message, double UpdatesPerSecond);
 
     /// <summary>
     /// Plays a rainbow across the fans for a few seconds and reports how many full updates per second
     /// got out. Every frame is the hub's full sequence (new frame, colors, show); the four tests differ
-    /// in the pause after each packet: 1 ms, 3 ms, 6 ms, 12 ms. The hub cannot say whether it showed
+    /// in which packet is followed by a long pause. The hub cannot say whether it showed
     /// them, so the person watching the fans is the judge of which looks smooth.
     /// </summary>
     public LightTestResult RunLightTest(int variant, double seconds = 6)
@@ -452,7 +452,9 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         {
             if (_dev == null) return new(false, "The fan hub is not connected.", 0);
             if (_model.Lights != LightKind.V2) return new(false, "This test is only for the SL V2 hub.", 0);
-            var pause = variant switch { 1 => 1, 2 => 3, 3 => 6, _ => 12 };
+            // Slow, even pacing (12 ms after every packet) moved cleanly on a real hub but only reaches
+            // 6 updates a second. These find out which of the three packets the hub needs the time after.
+            var (afterNew, afterColors, afterShow) = variant switch { 1 => (1, 1, 12), 2 => (1, 12, 1), 3 => (12, 1, 1), _ => (1, 6, 6) };
             var cfg = settings();
             var ports = Enumerable.Range(0, Ports).Where(p => cfg.FansPerPort[p] > 0).ToList();
             if (ports.Count == 0) return new(false, "No fan groups are set up on the hub.", 0);
@@ -470,14 +472,14 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
                         var fans = Math.Min(cfg.FansPerPort[port], _model.MaxFans);
                         var leds = new Rgb[fans * LedsPerFan];
                         for (var i = 0; i < leds.Length; i++) leds[i] = LightEffects.Hue((double)i / leds.Length + t * 0.4);
-                        Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pause);
-                        Send(ColorPacket(_model, port, leds), pause);
-                        Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pause);
+                        Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], afterNew);
+                        Send(ColorPacket(_model, port, leds), afterColors);
+                        Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], afterShow);
                     }
                     frames++;
                 }
                 var fps = frames / System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-                return new(true, $"{fps:0} updates per second were sent ({pause} ms between packets).", fps);
+                return new(true, $"{fps:0} updates per second were sent (waits {afterNew}/{afterColors}/{afterShow} ms).", fps);
             }
             catch (Exception e)
             {
