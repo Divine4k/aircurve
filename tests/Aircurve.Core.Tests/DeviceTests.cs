@@ -158,6 +158,13 @@ public class DeviceTests
         Assert.Equal(2 + 96 * 3, hid.Written[2].Length);
         Assert.Equal(new byte[] { 0xE0, 0x30, 10, 30, 20, 153, 153, 153 }, hid.Written[2][..8]);   // red, blue, green; white is limited
         Assert.Equal("E0-10-01-02-00-00", BitConverter.ToString(hid.Written[3]));
+
+        // The hub's own rainbow: fan count, colors, then effect 5 at top speed, backward, full brightness.
+        hid.Written.Clear();
+        Assert.True(light.TrySetEffect(new LightRule { Mode = LightMode.Rainbow, Speed = 100, Reverse = true }));
+        Assert.Equal("E0-10-60-02", BitConverter.ToString(hid.Written[0]));
+        Assert.Equal("E0-10-05-FE-01-00", BitConverter.ToString(hid.Written[2]));
+        Assert.False(light.TrySetEffect(new LightRule { Mode = LightMode.Static }));
     }
 
     [Fact]

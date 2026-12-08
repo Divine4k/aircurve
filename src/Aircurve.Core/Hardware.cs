@@ -37,6 +37,8 @@ public interface ILighting : IDisposable
     void SetColor(int deviceIndex, Rgb color);
     /// <summary>One color per LED. Devices that show a single color use the first.</summary>
     void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds) => SetColor(deviceIndex, leds.Length > 0 ? leds[0] : Rgb.Black);
+    /// <summary>Asks the device to run the effect by itself. False means it can't, so frames are sent instead.</summary>
+    bool TrySetEffect(int deviceIndex, LightRule rule) => false;
 }
 
 /// <summary>One thing that shows one color, such as a Lian Li hub port or the Kraken pump head.</summary>
@@ -50,6 +52,11 @@ public interface ILightDevice
     int FrameLeds => 1;
     int MaxFps => 10;
     void SetLeds(ReadOnlySpan<Rgb> leds) => SetColor(leds.Length > 0 ? leds[0] : Rgb.Black);
+    /// <summary>
+    /// Starts a moving effect that the device then animates on its own chip. That is as smooth as
+    /// the maker's own software, where frames sent over USB can be too slow on some devices.
+    /// </summary>
+    bool TrySetEffect(LightRule rule) => false;
 }
 
 /// <summary>A driver that finds light devices of one kind.</summary>
@@ -175,6 +182,9 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
     {
         if (deviceIndex >= 0 && deviceIndex < _devices.Count) _devices[deviceIndex].SetLeds(leds);
     }
+
+    public bool TrySetEffect(int deviceIndex, LightRule rule) =>
+        deviceIndex >= 0 && deviceIndex < _devices.Count && _devices[deviceIndex].TrySetEffect(rule);
 
     /// <summary>Forget every device so the next TryConnect finds them again (after a USB error).</summary>
     public void Reset() => _devices = new();

@@ -301,6 +301,7 @@ function updateLive() {
     el.textContent = f ? `${fmt(f.applied)}% · ${f.rpm === null ? "no rpm" : fmt(f.rpm) + " rpm"}` : "not running";
   }
   if (tab === "monitor") updateMonitor();
+  if (tab === "lighting") for (const el of document.querySelectorAll("[data-lightinfo]")) el.textContent = lightInfo(+el.dataset.lightinfo);
 }
 
 // ---------- shared pickers ----------
@@ -711,6 +712,15 @@ function paintPreviews() {
   requestAnimationFrame(paintPreviews);
 }
 
+// How the saved effect reaches this part: run by the part itself, or sent color by color.
+function lightInfo(index) {
+  const l = state?.lights.find((x) => x.index === index);
+  if (!l) return "";
+  if (l.onDevice) return "This part runs the effect itself, so it is smooth. It keeps its own time, so it won't be exactly in step with other parts.";
+  if (MOVING.has(l.mode)) return `Aircurve sends this effect color by color (${l.sendMs} ms per update).`;
+  return "";
+}
+
 let usbInfo = null;
 function renderLighting() {
   previews = [];
@@ -720,7 +730,7 @@ function renderLighting() {
   const effective = (d) => draft.lighting.find((r) => r.device === "*" || d.name.toLowerCase().includes(r.device.toLowerCase()));
 
   const all = h("div", { class: "card" },
-    h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below. Moving effects stay in step across all parts.")),
+    h("div", { class: "head" }, h("strong", {}, "Whole PC"), h("span", { class: "hint", style: "margin:0" }, "Every part shows this unless it has its own effect below.")),
     everything ? effectEditor(everything)
       : h("button", { class: "ghost", onclick: () => { draft.lighting.push(newRule("*")); changed(); render(); } }, "Set an effect for the whole PC"));
 
@@ -739,6 +749,7 @@ function renderLighting() {
           h("button", { class: own ? "" : "on", onclick: () => setOwn(false) }, "Same as whole PC"),
           h("button", { class: own ? "on" : "", onclick: () => setOwn(true) }, "Own effect"))),
       ledPreview(d, () => effective(d)),
+      h("div", { class: "hint", style: "margin:-6px 0 10px", "data-lightinfo": d.index }, lightInfo(d.index)),
       own ? effectEditor(own) : null);
   });
 

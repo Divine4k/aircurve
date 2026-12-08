@@ -348,6 +348,57 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         }
     }
 
+    /// <summary>The hub's own effect number for one of Aircurve's moving effects, or 0 when it has none.</summary>
+    public static byte V2EffectCode(LightMode mode) => mode switch
+    {
+        LightMode.Breathing => 0x02,
+        LightMode.Spectrum => 0x04,   // every LED the same color, cycling
+        LightMode.Rainbow => 0x05,
+        LightMode.Gradient => 0x23,   // the hub's "color cycle" with up to three colors
+        LightMode.Comet => 0x24,      // the hub's "meteor"
+        _ => 0,
+    };
+
+    /// <summary>The hub takes five speed steps and five brightness steps, in its own odd numbering.</summary>
+    public static byte V2SpeedCode(int speed) => speed switch { < 13 => 0x02, < 38 => 0x01, < 63 => 0x00, < 88 => 0xFF, _ => 0xFE };
+    public static byte V2BrightnessCode(int brightness) => brightness switch { >= 88 => 0x00, >= 63 => 0x01, >= 38 => 0x02, >= 13 => 0x03, _ => 0x08 };
+
+    private bool SetPortEffect(int port, int fans, LightRule rule)
+    {
+        lock (_sync)
+        {
+            if (_dev == null) throw new InvalidOperationException("the Lian Li hub is not connected");
+            var code = _model.Lights == LightKind.V2 ? V2EffectCode(rule.Mode) : (byte)0;
+            if (code == 0) return false;
+            try
+            {
+                if (!_lightsReady) PrepareLights();
+                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 5);
+                _fanCountSent[port] = DateTimeOffset.UtcNow;
+
+                var baseColor = Rgb.TryParse(rule.Color, out var c) ? c : Rgb.Black;
+                Span<Rgb> leds = stackalloc Rgb[fans * LedsPerFan];
+                if (rule.Mode == LightMode.Gradient)
+                {
+                    // Effects with several colors read them as groups of four from the start of the data.
+                    var palette = rule.Colors.Select(x => Rgb.TryParse(x, out var p) ? p : Rgb.Black).Take(3).ToList();
+                    if (palette.Count == 0) palette.Add(baseColor);
+                    for (var i = 0; i < Math.Min(leds.Length, 24); i++)
+                        leds[i] = i % 4 < 3 ? palette[i % 4 % palette.Count] : Rgb.Black;
+                }
+                else leds.Fill(baseColor);
+                Send(ColorPacket(_model, port, leds), pauseMs: 5);
+                Send([ReportId, (byte)(0x10 + port), code, V2SpeedCode(rule.Speed), (byte)(rule.Reverse ? 1 : 0), V2BrightnessCode(rule.Brightness)], pauseMs: 5);
+                return true;
+            }
+            catch
+            {
+                Drop();
+                throw;
+            }
+        }
+    }
+
     private void Send(byte[] report, int pauseMs)
     {
         _dev!.Write(report);
@@ -376,5 +427,6 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         public int MaxFps => 30;
         public void SetColor(Rgb color) => hub.SetPortColor(port, fans, color);
         public void SetLeds(ReadOnlySpan<Rgb> leds) => hub.SetPortLeds(port, leds);
+        public bool TrySetEffect(LightRule rule) => hub.SetPortEffect(port, fans, rule);
     }
 }

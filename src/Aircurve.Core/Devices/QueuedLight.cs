@@ -8,6 +8,7 @@ public sealed class QueuedLight : ILightDevice, IDisposable
 {
     private readonly ILightDevice _inner;
     private readonly object _gate = new();
+    private readonly object _io = new();
     private Rgb[]? _pending;
     private Exception? _error;
     private bool _stop;
@@ -36,6 +37,13 @@ public sealed class QueuedLight : ILightDevice, IDisposable
         }
     }
 
+    public bool TrySetEffect(LightRule rule)
+    {
+        lock (_gate) _pending = null;
+        // Wait for a frame that is on its way out, so the effect isn't overwritten by it.
+        lock (_io) return _inner.TrySetEffect(rule);
+    }
+
     private void Run()
     {
         while (true)
@@ -48,7 +56,7 @@ public sealed class QueuedLight : ILightDevice, IDisposable
                 frame = _pending!;
                 _pending = null;
             }
-            try { _inner.SetLeds(frame); }
+            try { lock (_io) _inner.SetLeds(frame); }
             catch (Exception e) { lock (_gate) _error = e; }
         }
     }

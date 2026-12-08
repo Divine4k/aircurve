@@ -332,6 +332,36 @@ public class LightEffectTests
     }
 }
 
+public class OnDeviceEffectTests
+{
+    [Fact]
+    public void A_device_that_can_run_the_effect_itself_gets_it_once_and_no_frames()
+    {
+        var light = new SimulatedLighting();
+        light.NativeDevices.Add(0);
+        var cfg = new AircurveConfig { Lighting = { new LightRule { Device = "port", Mode = LightMode.Rainbow } } };
+        var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
+        var t = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        e.Tick(t);
+        light.Colors.Clear();
+        for (var ms = 50; ms <= 1000; ms += 50) e.TickLights(t.AddMilliseconds(ms));
+        e.Tick(t.AddSeconds(1));
+        Assert.Equal([(0, LightMode.Rainbow)], light.Effects);
+        Assert.False(light.Colors.ContainsKey(0));      // no frames for the device running it itself
+        Assert.True(light.Colors.ContainsKey(1));       // the others still get frames
+        Assert.True(e.Lights[0].OnDevice);
+
+        // Changing a setting starts the effect again; going back to a plain color sends a frame.
+        cfg.Lighting[0].Speed = 80;
+        e.Tick(t.AddSeconds(2));
+        Assert.Equal(2, light.Effects.Count);
+        cfg.Lighting[0].Mode = LightMode.Static;
+        e.Tick(t.AddSeconds(3));
+        Assert.True(light.Colors.ContainsKey(0));
+        Assert.False(e.LightsAnimated);
+    }
+}
+
 public class StarterConfigTests
 {
     private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);

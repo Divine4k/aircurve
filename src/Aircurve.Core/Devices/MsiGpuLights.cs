@@ -32,7 +32,8 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
     public const byte Address = 0x68;
     private const ushort Nvidia = 0x10DE, Msi = 0x1462;
     private const byte RegMode = 0x22, RegUnknown = 0x2E, RegRed = 0x30, RegGreen = 0x31, RegBlue = 0x32, RegBrightness = 0x36;
-    private const byte ModeIdle = 0x1C, ModeStatic = 0x13;
+    private const byte RegSpeed = 0x38, RegControl = 0x46;
+    private const byte ModeIdle = 0x1C, ModeStatic = 0x13, ModeRainbow = 0x08;
 
     private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
     private II2cBus? _bus;
@@ -104,6 +105,31 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
         }
     }
 
+    /// <summary>The card's own rainbow, for the two rainbow-like effects. Everything else is sent as colors.</summary>
+    private bool SetEffect(LightRule rule)
+    {
+        if (rule.Mode is not (LightMode.Rainbow or LightMode.Spectrum)) return false;
+        var bus = _bus ?? throw new InvalidOperationException("the graphics card is not connected");
+        try
+        {
+            Write(bus, RegControl, (byte)(rule.Reverse ? 0x02 : 0x00));
+            Write(bus, RegUnknown, 0x00);
+            Write(bus, RegMode, ModeIdle);
+            // Brightness goes in five steps of 20; speed has three steps where 4 is the slowest.
+            Write(bus, RegBrightness, (byte)(20 * Math.Clamp((int)Math.Ceiling(rule.Brightness / 20.0), 1, 5)));
+            Write(bus, RegSpeed, rule.Speed switch { < 34 => 0x04, < 67 => 0x02, _ => 0x01 });
+            Write(bus, RegMode, ModeRainbow);
+            _prepared = false;   // the static setup has to be redone before the next plain color
+            return true;
+        }
+        catch (Exception e)
+        {
+            _bus = null;
+            Status = $"The graphics card stopped answering: {e.Message}";
+            throw;
+        }
+    }
+
     private void Write(II2cBus bus, byte register, byte value)
     {
         bus.WriteByte(Address, register, value);
@@ -120,5 +146,6 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
         public int LedCount => 0;
         public int MaxFps => 5;
         public void SetColor(Rgb color) => owner.Set(color);
+        public bool TrySetEffect(LightRule rule) => owner.SetEffect(rule);
     }
 }

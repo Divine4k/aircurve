@@ -1,7 +1,7 @@
 namespace Aircurve.Core;
 
 public sealed record FanState(string Name, string Control, string Curve, float? Temperature, float Target, float Applied, float? Rpm, bool Calibrating, string? Problem, bool Manual = false);
-public sealed record LightState(int Index, string Device, string Color, string Mode, IReadOnlyList<string>? Leds = null);
+public sealed record LightState(int Index, string Device, string Color, string Mode, IReadOnlyList<string>? Leds = null, bool OnDevice = false, int SendMs = 0);
 public sealed record EngineState(
     DateTimeOffset Time,
     string ActiveProfile,
@@ -35,6 +35,10 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     // Lighting frames have their own lock so a slow sensor read never makes an animation stutter.
     private readonly object _lightGate = new();
     private Dictionary<string, float?> _lightTemps = new();
+    // Effects a device is running by itself, by device index, with the settings they were started with.
+    private readonly Dictionary<int, (string Key, bool OnDevice)> _effects = new();
+    private readonly Dictionary<int, int> _sendMs = new();
+    private DateTimeOffset _effectsSentAt = DateTimeOffset.MinValue;
     private readonly Dictionary<string, (float Min, float Max)> _minMax = new();
     private bool _lightingFailed;
     private readonly HashSet<string> _held = new(StringComparer.OrdinalIgnoreCase);
@@ -273,6 +277,13 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         if (now - _lastLightConnect >= wait)
         {
             _lastLightConnect = now;
+            // Effects running on a device are left alone unless something went wrong, because
+            // starting one again makes it jump back to its beginning.
+            if (_lightingFailed || !lighting.Connected || now - _effectsSentAt > TimeSpan.FromMinutes(10))
+            {
+                _effects.Clear();
+                _effectsSentAt = now;
+            }
             _lightingFailed = false;
             lighting.TryConnect();
             _lastFrames.Clear();
@@ -315,30 +326,56 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var rule = rules.FirstOrDefault(r => r.Matches(dev.Name));
                 if (rule == null) continue;
                 var moving = LightEffects.Animated(rule.Mode);
-                animated |= moving;
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
                 LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame);
 
-                _lastFrames.TryGetValue(dev.Index, out var last);
-                // Each device has its own pace; sending faster than it can take frames makes it stutter.
-                var due = last.Leds == null || (now - last.At).TotalMilliseconds >= 1000.0 / Math.Max(1, dev.MaxFps) - 5;
-                // Skip changes the eye can't see, to keep USB traffic low.
-                if (due && (last.Leds == null || Differs(last.Leds, frame, moving ? 1 : 4)))
+                var onDevice = false;
+                if (moving)
                 {
-                    try
+                    var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
+                    if (!_effects.TryGetValue(dev.Index, out var running) || running.Key != key)
                     {
-                        lighting.SetLeds(dev.Index, frame);
-                        _lastFrames[dev.Index] = (frame, now);
+                        try { running = (key, lighting.TrySetEffect(dev.Index, rule)); }
+                        catch (Exception e)
+                        {
+                            _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");
+                            _lightingFailed = true;
+                            running = (key, false);
+                        }
+                        _effects[dev.Index] = running;
+                        // Whatever was last sent as a frame is no longer what the device shows.
+                        if (running.OnDevice) _lastFrames.Remove(dev.Index);
                     }
-                    catch (Exception e)
-                    {
-                        _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");
-                        _lightingFailed = true;
-                    }
+                    onDevice = running.OnDevice;
                 }
-                else if (last.Leds != null) frame = last.Leds;
+                else _effects.Remove(dev.Index);
+
+                if (!onDevice)
+                {
+                    animated |= moving;
+                    _lastFrames.TryGetValue(dev.Index, out var last);
+                    // Each device has its own pace; sending faster than it can take frames makes it stutter.
+                    var due = last.Leds == null || (now - last.At).TotalMilliseconds >= 1000.0 / Math.Max(1, dev.MaxFps) - 5;
+                    // Skip changes the eye can't see, to keep USB traffic low.
+                    if (due && (last.Leds == null || Differs(last.Leds, frame, moving ? 1 : 4)))
+                    {
+                        try
+                        {
+                            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                            lighting.SetLeds(dev.Index, frame);
+                            _sendMs[dev.Index] = (int)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                            _lastFrames[dev.Index] = (frame, now);
+                        }
+                        catch (Exception e)
+                        {
+                            _lightWarnings.Add($"Lighting {dev.Name}: {e.Message}");
+                            _lightingFailed = true;
+                        }
+                    }
+                    else if (last.Leds != null) frame = last.Leds;
+                }
                 result.Add(new LightState(dev.Index, dev.Name, frame[0].ToString(), rule.Mode.ToString().ToLowerInvariant(),
-                    frame.Select(c => c.ToString()).ToList()));
+                    frame.Select(c => c.ToString()).ToList(), onDevice, _sendMs.GetValueOrDefault(dev.Index)));
             }
         }
         LightsAnimated = animated;

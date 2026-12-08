@@ -106,6 +106,15 @@ public sealed class SimulatedLighting : ILighting
     public void TryConnect() => Connected = true;
     public void SetColor(int deviceIndex, Rgb color) => Colors[deviceIndex] = color;
     public int Frames { get; private set; }
+    /// <summary>Device indexes that pretend to run effects on their own chip.</summary>
+    public HashSet<int> NativeDevices { get; } = new();
+    public List<(int Device, LightMode Mode)> Effects { get; } = new();
+    public bool TrySetEffect(int deviceIndex, LightRule rule)
+    {
+        if (!NativeDevices.Contains(deviceIndex)) return false;
+        Effects.Add((deviceIndex, rule.Mode));
+        return true;
+    }
     public void SetLeds(int deviceIndex, ReadOnlySpan<Rgb> leds) { Colors[deviceIndex] = leds[0]; Frames++; }
     public void Dispose() { }
 }
