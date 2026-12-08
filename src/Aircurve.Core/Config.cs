@@ -5,6 +5,28 @@ namespace Aircurve.Core;
 
 public enum MixMode { Max, Min, Average }
 public enum LightMode { Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet }
+/// <summary>Whether a moving effect runs around each part by itself or sweeps across the whole case.</summary>
+public enum LightSpread { Part, Build }
+public enum LightDirection { LeftToRight, BottomToTop, BackToFront, FromCenter }
+public enum LayoutAxis { X, Y, Z }
+
+/// <summary>Where one lit part sits in the case, as placed in the layout view. Positions run 0 to 1.</summary>
+public sealed class LayoutPart
+{
+    /// <summary>Part of the device name.</summary>
+    public string Device { get; set; } = "";
+    public double X { get; set; } = 0.5;
+    public double Y { get; set; } = 0.5;
+    public double Z { get; set; } = 0.5;
+    /// <summary>The direction the part looks: for a fan, the way the air goes.</summary>
+    public LayoutAxis Facing { get; set; } = LayoutAxis.Z;
+    /// <summary>The direction a row of fans or LEDs runs.</summary>
+    public LayoutAxis Along { get; set; } = LayoutAxis.X;
+    /// <summary>The first fan or LED is at the other end.</summary>
+    public bool Flip { get; set; }
+    /// <summary>For a second group showing the same lights (fan groups mirror each other): how many fans it has. 0 means all.</summary>
+    public int Count { get; set; }
+}
 
 public sealed class AircurveConfig
 {
@@ -19,6 +41,8 @@ public sealed class AircurveConfig
     public Dictionary<string, FanCurve> Curves { get; set; } = new();
     public List<FanConfig> Fans { get; set; } = new();
     public List<LightRule> Lighting { get; set; } = new();
+    /// <summary>Where lit parts sit in the case. The first entry for a device decides its colors; more entries are groups that mirror it.</summary>
+    public List<LayoutPart> Layout { get; set; } = new();
     public Dictionary<string, Profile> Profiles { get; set; } = new();
     public string DefaultProfile { get; set; } = "";
     public bool LightingEnabled { get; set; } = true;
@@ -152,6 +176,9 @@ public sealed class LightRule
     public int Speed { get; set; } = 50;
     public int Brightness { get; set; } = 100;
     public bool Reverse { get; set; }
+    /// <summary>Build: the effect sweeps across the case using each LED's place in the layout.</summary>
+    public LightSpread Across { get; set; }
+    public LightDirection Direction { get; set; }
 
     public bool Matches(string deviceName) =>
         Device == "*" || deviceName.Contains(Device, StringComparison.OrdinalIgnoreCase);

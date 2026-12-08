@@ -380,6 +380,70 @@ public class OnDeviceEffectTests
     }
 }
 
+public class LayoutTests
+{
+    [Fact]
+    public void Fans_in_a_row_put_their_leds_on_rings_along_the_row()
+    {
+        var part = new LayoutPart { X = 0.5, Y = 0.9, Z = 0.5, Facing = LayoutAxis.Y, Along = LayoutAxis.X };
+        var at = LightLayout.Positions(part, "Fans", 48);
+        Assert.Equal(48, at.Length);
+        // Three fans side by side: the middle one is centered on the part, all at the same height.
+        Assert.Equal(0.5, at[16..32].Average(p => p.X), 6);
+        Assert.True(at[..16].Average(p => p.X) < 0.4 && at[32..].Average(p => p.X) > 0.6);
+        Assert.All(at, p => Assert.Equal(0.9, p.Y, 6));
+        // Flipped, the first fan is at the other end.
+        part.Flip = true;
+        Assert.True(LightLayout.Positions(part, "Fans", 48)[..16].Average(p => p.X) > 0.6);
+        // A row can't run the way the fans face; it falls back to another direction.
+        part.Along = LayoutAxis.Y;
+        Assert.Equal(LayoutAxis.X, LightLayout.RowAxis(part));
+    }
+
+    [Fact]
+    public void A_comet_across_the_build_lights_parts_in_the_order_it_passes_them()
+    {
+        var rule = new LightRule { Mode = LightMode.Comet, Color = "#FFFFFF", Across = LightSpread.Build, Speed = 0 };
+        var period = LightEffects.Period(LightMode.Comet, 0);
+        Rgb At(double along, double phase)
+        {
+            var led = new Rgb[1];
+            LightEffects.Render(rule, phase * period, null, led, [along]);
+            return led[0];
+        }
+        // Early in the sweep only the left of the case is lit; later the right is, and the left has gone dark.
+        Assert.True(At(0.1, 0.15).R > 0);
+        Assert.Equal(Rgb.Black, At(0.9, 0.15));
+        Assert.True(At(0.9, 0.75).R > 0);
+        Assert.Equal(Rgb.Black, At(0.1, 0.75));
+        // Backward, the same moment lights the other side.
+        rule.Reverse = true;
+        Assert.True(At(0.9, 0.15).R > 0);
+    }
+
+    [Fact]
+    public void An_effect_across_the_build_uses_each_parts_place_and_is_never_handed_to_the_part()
+    {
+        var light = new SimulatedLighting();
+        light.NativeDevices.Add(0);
+        var cfg = new AircurveConfig
+        {
+            Lighting = { new LightRule { Device = "*", Mode = LightMode.Rainbow, Across = LightSpread.Build, Direction = LightDirection.LeftToRight } },
+            Layout =
+            {
+                new LayoutPart { Device = "port 1", X = 0.1 }, new LayoutPart { Device = "port 2", X = 0.1 },
+                new LayoutPart { Device = "port 3", X = 0.6 },
+            },
+        };
+        var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
+        e.Tick(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Empty(light.Effects);
+        // Two parts at the same place show the same colors; one further along shows different ones.
+        Assert.Equal(e.Lights[0].Leds, e.Lights[1].Leds);
+        Assert.NotEqual(e.Lights[0].Color, e.Lights[2].Color);
+    }
+}
+
 public class StarterConfigTests
 {
     private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);

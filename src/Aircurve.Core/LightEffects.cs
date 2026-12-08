@@ -25,10 +25,18 @@ public static class LightEffects
         return slow * Math.Pow(fast / slow, s);
     }
 
-    public static void Render(LightRule rule, double seconds, float? temperature, Span<Rgb> leds)
+    /// <summary>Effects that can sweep across the whole case instead of running around each part.</summary>
+    public static bool Spatial(LightMode mode) => mode is LightMode.Rainbow or LightMode.Gradient or LightMode.Comet;
+
+    /// <param name="along">
+    /// For an effect that sweeps across the case: how far along the sweep each LED sits, 0 to 1.
+    /// Without it the effect runs around the part, from its first LED to its last.
+    /// </param>
+    public static void Render(LightRule rule, double seconds, float? temperature, Span<Rgb> leds, ReadOnlySpan<double> along = default)
     {
         var n = leds.Length;
         if (n == 0) return;
+        if (along.Length == n && Spatial(rule.Mode)) { RenderAcross(rule, seconds, leds, along); return; }
         var phase = Frac(seconds / Period(rule.Mode, rule.Speed));
         if (rule.Reverse) phase = 1 - phase;
         var baseColor = Rgb.TryParse(rule.Color, out var parsed) ? parsed : Rgb.Black;
@@ -75,6 +83,33 @@ public static class LightEffects
                 break;
         }
 
+        var brightness = Math.Clamp(rule.Brightness, 0, 100) / 100.0;
+        if (brightness < 1) for (var i = 0; i < n; i++) leds[i] = Scale(leds[i], brightness);
+    }
+
+    private static void RenderAcross(LightRule rule, double seconds, Span<Rgb> leds, ReadOnlySpan<double> along)
+    {
+        var n = leds.Length;
+        var phase = Frac(seconds / Period(rule.Mode, rule.Speed));
+        var baseColor = Rgb.TryParse(rule.Color, out var parsed) ? parsed : Rgb.Black;
+        var palette = rule.Mode == LightMode.Gradient ? Palette(rule) : null;
+        // The comet starts a tail's length before the case and leaves it completely before the next one.
+        const double tail = 0.35;
+        var head = phase * (1 + tail);
+        for (var i = 0; i < n; i++)
+        {
+            // Backward runs the same picture from the other end.
+            var u = rule.Reverse ? 1 - along[i] : along[i];
+            switch (rule.Mode)
+            {
+                case LightMode.Rainbow: leds[i] = Hue(Frac(u - phase)); break;
+                case LightMode.Gradient: leds[i] = Sample(palette!, Frac(u - phase)); break;
+                default:
+                    var behind = head - u;
+                    leds[i] = Scale(baseColor, behind >= 0 && behind < tail ? Math.Pow(1 - behind / tail, 2) : 0);
+                    break;
+            }
+        }
         var brightness = Math.Clamp(rule.Brightness, 0, 100) / 100.0;
         if (brightness < 1) for (var i = 0; i < n; i++) leds[i] = Scale(leds[i], brightness);
     }

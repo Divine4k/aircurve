@@ -613,7 +613,9 @@ function temperatureRgb(rule) {
   }
   return hexRgb(stops[stops.length - 1].color);
 }
-function renderEffect(rule, seconds, n) {
+// along: for an effect that sweeps across the build, how far along the sweep each LED sits (0 to 1).
+function renderEffect(rule, seconds, n, along) {
+  if (along && along.length === n && ["rainbow", "gradient", "comet"].includes(rule.mode)) return renderAcross(rule, seconds, along);
   let phase = frac(seconds / effectPeriod(rule.mode, rule.speed));
   if (rule.reverse) phase = 1 - phase;
   const base = hexRgb(rule.color), out = [];
@@ -644,7 +646,28 @@ function renderEffect(rule, seconds, n) {
   return out;
 }
 
+// Same maths as LightEffects.RenderAcross in the service.
+function renderAcross(rule, seconds, along) {
+  const phase = frac(seconds / effectPeriod(rule.mode, rule.speed)), base = hexRgb(rule.color);
+  const pal = (rule.colors?.length ? rule.colors : [rule.color]).map(hexRgb);
+  const tail = 0.35, head = phase * (1 + tail), k = Math.max(0, Math.min(100, rule.brightness ?? 100)) / 100;
+  return along.map((a) => {
+    const u = rule.reverse ? 1 - a : a;
+    let c;
+    if (rule.mode === "rainbow") c = hue(frac(u - phase));
+    else if (rule.mode === "gradient") {
+      const x = frac(u - phase) * pal.length, i = Math.floor(x) % pal.length;
+      c = pal.length === 1 ? pal[0] : mixRgb(pal[i], pal[(i + 1) % pal.length], x - Math.floor(x));
+    } else {
+      const behind = head - u;
+      c = base.map((v) => v * (behind >= 0 && behind < tail ? Math.pow(1 - behind / tail, 2) : 0));
+    }
+    return c.map((v) => Math.round(v * k));
+  });
+}
+
 function normalizeRule(r) {
+  r.across ??= "part"; r.direction ??= "leftToRight";
   r.colors ??= []; r.speed ??= 50; r.brightness ??= 100; r.reverse ??= false; r.gradient ??= []; r.color ??= "#2f6bff";
   return r;
 }
@@ -674,6 +697,10 @@ function effectEditor(r) {
   }
   if (MOVING.has(r.mode)) body.push(slider("Speed", "speed"));
   if (r.mode !== "off") body.push(slider("Brightness", "brightness"));
+  if (["rainbow", "gradient", "comet"].includes(r.mode))
+    body.push(field("Runs", select([["part", "Around each part"], ["build", "Across the whole build"]], r.across, (v) => (r.across = v))));
+  if (["rainbow", "gradient", "comet"].includes(r.mode) && r.across === "build")
+    body.push(field("Sweeps", select([["leftToRight", "Left to right"], ["bottomToTop", "Bottom to top"], ["backToFront", "Back to front"], ["fromCenter", "Out from the middle"]], r.direction, (v) => (r.direction = v))));
   if (["rainbow", "gradient", "comet"].includes(r.mode))
     body.push(field("Direction", select([["false", "Forward"], ["true", "Backward"]], String(r.reverse), (v) => (r.reverse = v === "true"))));
   return h("div", { class: "fx" },
@@ -729,7 +756,7 @@ function ledPreview(dev, getRule) {
   } else {
     art = h("div", { class: "ledbar" }, Array.from({ length: n }, () => { const el = h("i", {}); leds.push(el); return el; }));
   }
-  previews.push({ rule: getRule, leds, n, single: n === 1 });
+  previews.push({ rule: getRule, leds, n, single: n === 1, dev });
   return art;
 }
 let painting = false;
@@ -739,13 +766,14 @@ function paintPreviews() {
   const seconds = Date.now() / 1000;
   for (const p of previews) {
     const rule = p.rule();
-    const frame = rule ? renderEffect(rule, seconds, p.n) : [[30, 34, 38]];
+    const frame = rule ? renderEffect(rule, seconds, p.n, layoutAlongFor(p.dev, rule)) : [[30, 34, 38]];
     p.leds.forEach((el, i) => {
       const c = frame[p.single ? 0 : i % frame.length] ?? [0, 0, 0], css = `rgb(${c.join(",")})`;
       if (el instanceof SVGElement) { if (el.getAttribute("fill") === "none") el.style.stroke = css; else el.style.fill = css; el.style.filter = `drop-shadow(0 0 3px ${css})`; }
       else el.style.background = css;
     });
   }
+  paintLayout(seconds);
   requestAnimationFrame(paintPreviews);
 }
 
@@ -824,6 +852,8 @@ function renderLighting() {
   mount(...[
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
     h("h2", {}, "Effect"), all, fanRoute,
+    hardware.lights.length ? h("h2", {}, "Your PC") : null,
+    hardware.lights.length ? layoutCard(effective) : null,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
     h("h2", {}, "Not lit by Aircurve yet"),

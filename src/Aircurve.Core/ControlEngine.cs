@@ -338,12 +338,15 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 if (rule == null) continue;
                 var moving = LightEffects.Animated(rule.Mode);
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
-                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame);
+                var across = rule.Across == LightSpread.Build && LightEffects.Spatial(rule.Mode);
+                LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame,
+                    across ? AlongBuild(cfg, dev, rule.Direction) : default);
 
                 // A part that has the effect built in plays it itself: real hardware showed that is the only
                 // way the fan hub looks smooth. Every other part is drawn from here, frame by frame, on one clock.
                 var onDevice = false;
-                if (moving)
+                // A sweep across the case depends on where each LED is, which only Aircurve knows.
+                if (moving && !across)
                 {
                     var key = $"{dev.Name}|{rule.Mode}|{rule.Color}|{string.Join(",", rule.Colors)}|{rule.Speed}|{rule.Brightness}|{rule.Reverse}";
                     var known = _effects.TryGetValue(dev.Index, out var running) && running.Key == key;
@@ -402,6 +405,21 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         }
         LightsAnimated = animated;
         _lights = result;
+    }
+
+    private readonly Dictionary<int, (string Key, double[] Along)> _along = new();
+
+    /// <summary>How far along a sweep each LED of a device sits, from where the part was placed in the layout.</summary>
+    private double[] AlongBuild(AircurveConfig cfg, LightDeviceInfo dev, LightDirection direction)
+    {
+        var part = cfg.Layout.FirstOrDefault(p => p.Device.Length > 0 && dev.Name.Contains(p.Device, StringComparison.OrdinalIgnoreCase))
+            ?? LightLayout.Default(dev.Name, dev.Type, lighting!.Devices.Count(d => d.Type == dev.Type && d.Index < dev.Index));
+        var leds = Math.Max(1, dev.FrameLeds);
+        var key = $"{dev.Name}|{leds}|{direction}|{part.X:0.###}|{part.Y:0.###}|{part.Z:0.###}|{part.Facing}|{part.Along}|{part.Flip}";
+        if (_along.TryGetValue(dev.Index, out var known) && known.Key == key) return known.Along;
+        var along = LightLayout.Along(LightLayout.Positions(part, dev.Type, leds), direction);
+        _along[dev.Index] = (key, along);
+        return along;
     }
 
     private static bool Differs(Rgb[] a, Rgb[] b, int threshold)
