@@ -147,7 +147,12 @@ function renderUpdatePanel() {
 // The screen reads as often as the service does, so a faster setting really looks faster.
 const pollEvery = () => Math.max(250, Math.min(10000, saved?.pollIntervalMs ?? 1000));
 const trendLength = () => Math.round(120000 / pollEvery());   // two minutes of history
-async function pollLoop() { await poll(); setTimeout(pollLoop, pollEvery()); }
+// A minimized or covered window asks for nothing: the service then drops to its slow, cheap rhythm.
+async function pollLoop() {
+  if (document.hidden) { setTimeout(pollLoop, 1000); return; }
+  await poll(); setTimeout(pollLoop, pollEvery());
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && tab === "lighting") startPreviews(); });
 
 async function poll() {
   try {
@@ -337,6 +342,7 @@ function slideManual(name, percent) {
 
 // Cheap live updates on editor tabs (do not rebuild inputs the user is typing in).
 function updateLive() {
+  if (tab === "settings" && $("usage")) api.get("usage").then((u) => { const el = $("usage"); if (el) el.textContent = `${fmt(u.cpuPercent, 1)} % of the processor · ${fmt(u.memoryMb)} MB of memory`; }).catch(() => {});
   if (tab === "curves") {
     // The grouping follows the running profile; rebuild it when that changes, unless something is being typed.
     if (!ui.curveOpen && curveUse && curveUse !== curveUseKey() && !["INPUT", "SELECT"].includes(document.activeElement?.tagName)) render();
@@ -1058,7 +1064,7 @@ function fanGroupsPreview(dev, getRule) {
 let painting = false;
 function startPreviews() { if (!painting) { painting = true; requestAnimationFrame(paintPreviews); } }
 function paintPreviews() {
-  if (tab !== "lighting") { painting = false; return; }
+  if (tab !== "lighting" || document.hidden) { painting = false; return; }
   const seconds = Date.now() / 1000;
   for (const p of previews) {
     const rule = p.rule();
@@ -1314,10 +1320,29 @@ function renameMix(from, to) {
 }
 
 // ---------- settings ----------
+let autostart = null;   // { available, enabled }, asked once
 function renderSettings() {
   const ll = draft.devices.lianLi;
   const raw = h("textarea", { spellcheck: "false" }, JSON.stringify(draft, null, 2));
+  if (!autostart) api.get("autostart").then((a) => { autostart = a; if (tab === "settings") render(); }).catch(() => {});
   mount(
+    h("h2", {}, "Startup"),
+    h("div", { class: "panel" },
+      h("label", { class: "row", style: "gap:10px;cursor:pointer" },
+        h("input", { type: "checkbox", checked: !!autostart?.enabled, disabled: !autostart?.available, onchange: async (e) => {
+          const want = e.target.checked;
+          const r = await api.send("POST", "autostart", { enabled: want });
+          if (r.ok) autostart = await r.json(); else alertBar("Could not change the startup setting.");
+          render();
+        } }),
+        h("strong", {}, "Start Aircurve with Windows")),
+      h("p", { class: "hint", style: "margin:8px 0 0" }, autostart && !autostart.available
+        ? "Not available here: the Aircurve window program was not found next to the service."
+        : "Aircurve then starts quietly in the tray next to the clock, without opening its window. Your fans are controlled either way: that part is a Windows service and runs even before you sign in. This setting applies at once.")),
+    h("h2", {}, "How light Aircurve runs"),
+    h("div", { class: "panel" },
+      h("div", { class: "num", id: "usage" }, "Measuring…"),
+      h("p", { class: "hint", style: "margin:8px 0 0" }, "The background service that controls your fans, measured right now. Looking at this page costs a little itself, so the numbers are lower with the window closed. A moving light effect costs more than a still color.")),
     h("h2", {}, "Safety"),
     h("div", { class: "panel" },
       h("div", { class: "fields" },
@@ -1325,6 +1350,7 @@ function renderSettings() {
         field("Read sensors", select([[250, "4 times a second"], [500, "Twice a second"], [1000, "Every second"], [2000, "Every 2 seconds"], [5000, "Every 5 seconds"]]
           .concat([250, 500, 1000, 2000, 5000].includes(draft.pollIntervalMs) ? [] : [[draft.pollIntervalMs, `Every ${draft.pollIntervalMs} ms`]])
           .map(([v, l]) => [String(v), l]), String(draft.pollIntervalMs), (v) => (draft.pollIntervalMs = +v)))),
+      h("p", { class: "hint" }, "Fast readings only matter while you look at them. With the window closed or minimized Aircurve reads every 2 seconds at most, and drives and memory sticks every 15 seconds, to stay light."),
       h("p", { class: "hint" }, "When any of these reach the emergency temperature, every fan goes to 100% until they are 5°C below it."),
       h("div", { class: "row" }, Object.keys(draft.mixes).map((m) => h("label", { class: "row tag" },
         h("input", { type: "checkbox", checked: draft.emergencySensors.includes(m), onchange: (e) => { draft.emergencySensors = e.target.checked ? [...draft.emergencySensors, m] : draft.emergencySensors.filter((x) => x !== m); changed(); } }), m)))),

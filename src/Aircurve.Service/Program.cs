@@ -101,7 +101,19 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 var api = app.MapGroup("/api");
-api.MapGet("/state", (ControlEngine e) => e.State is { } s ? Results.Ok(s) : Results.StatusCode(503));
+api.MapGet("/state", (ControlEngine e) => { Viewers.Seen(); return e.State is { } s ? Results.Ok(s) : Results.StatusCode(503); });
+// The little the tray icon needs, so it never asks for every sensor in the PC.
+api.MapGet("/tray", (ControlEngine e, Updater u) => e.State is { } s
+    ? Results.Ok(new { mixes = s.Mixes, activeProfile = s.ActiveProfile, emergency = s.Emergency, update = u.Status.State })
+    : Results.StatusCode(503));
+api.MapGet("/usage", () => { var (cpu, memory) = Usage.Now(); return Results.Ok(new { cpuPercent = cpu, memoryMb = memory }); });
+api.MapGet("/autostart", () => Results.Ok(new { available = Autostart.Available, enabled = Autostart.Enabled }));
+api.MapPost("/autostart", (AutostartRequest body) =>
+{
+    try { Autostart.Set(body.Enabled); }
+    catch (Exception ex) { return Results.BadRequest(new { errors = new[] { ex.Message } }); }
+    return Results.Ok(new { available = Autostart.Available, enabled = Autostart.Enabled });
+});
 api.MapGet("/hardware", (IHardware hw, ILighting light, ControlEngine e) =>
 {
     lock (e.HardwareLock) return Results.Ok(new { sensors = hw.Sensors, controls = hw.Controls, lights = light.Devices });
@@ -225,6 +237,7 @@ string? GetArg(string name)
 record ProfileRequest(string? Name);
 record ManualRequest(string Name, bool Manual, float Percent);
 record RenameRequest(string Name, string? To);
+record AutostartRequest(bool Enabled);
 
 static partial class TimerResolution
 {

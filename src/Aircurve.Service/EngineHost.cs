@@ -73,9 +73,12 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
             try { AdoptHub(); }
             catch (Exception e) { log.LogWarning("Could not add the Lian Li fans: {Message}", e.Message); }
 
-            if (store.Current.PollIntervalMs != interval)
+            // Fast readings are for someone looking at the dashboard. With the window closed, fans are just
+            // as well served by a look every two seconds, at a fraction of the work.
+            var wanted = Viewers.Watching ? store.Current.PollIntervalMs : Math.Max(store.Current.PollIntervalMs, Viewers.IdleIntervalMs);
+            if (wanted != interval)
             {
-                interval = store.Current.PollIntervalMs;
+                interval = wanted;
                 timer.Period = TimeSpan.FromMilliseconds(interval);
             }
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
@@ -107,6 +110,72 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
         engine.ReleaseAll();
         lock (engine.HardwareLock) hardware.Dispose();
         log.LogInformation("Fans handed back to the BIOS");
+    }
+}
+
+/// <summary>Whether a dashboard is open: it asks for the state every poll, the tray icon does not.</summary>
+public static class Viewers
+{
+    public const int IdleIntervalMs = 2000;
+    private static long _lastSeen = long.MinValue / 2;
+    public static void Seen() => Volatile.Write(ref _lastSeen, Environment.TickCount64);
+    public static bool Watching => Environment.TickCount64 - Volatile.Read(ref _lastSeen) < 10_000;
+}
+
+/// <summary>How much of the PC the service itself is using, measured between two questions.</summary>
+public static class Usage
+{
+    private static readonly object Gate = new();
+    private static TimeSpan _cpuAt;
+    private static long _at;
+    private static double _percent;
+
+    /// <summary>CPU as a share of the whole processor (all cores together), and memory in MB.</summary>
+    public static (double CpuPercent, double MemoryMb) Now()
+    {
+        using var me = System.Diagnostics.Process.GetCurrentProcess();
+        lock (Gate)
+        {
+            var (cpu, now) = (me.TotalProcessorTime, Environment.TickCount64);
+            if (_at != 0 && now - _at >= 1000)
+                _percent = (cpu - _cpuAt).TotalMilliseconds / (now - _at) / Environment.ProcessorCount * 100;
+            if (_at == 0 || now - _at >= 1000) (_cpuAt, _at) = (cpu, now);
+            return (Math.Round(_percent, 2), Math.Round(me.WorkingSet64 / 1048576.0, 0));
+        }
+    }
+}
+
+/// <summary>The "start with Windows" entry: the tray icon, started quietly at sign-in for every user.</summary>
+public static class Autostart
+{
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string Name = "Aircurve";
+
+    /// <summary>The tray program that setup put next to the service.</summary>
+    public static string? DesktopExe()
+    {
+        var exe = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "desktop", "Aircurve.exe"));
+        return File.Exists(exe) ? exe : null;
+    }
+
+    public static bool Available => OperatingSystem.IsWindows() && DesktopExe() != null;
+
+    public static bool Enabled
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(RunKey);
+            return key?.GetValue(Name) is string s && s.Length > 0;
+        }
+    }
+
+    public static void Set(bool on)
+    {
+        if (!OperatingSystem.IsWindows()) throw new InvalidOperationException("Starting with Windows only exists on Windows.");
+        using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(RunKey);
+        if (on) key.SetValue(Name, $"\"{DesktopExe() ?? throw new InvalidOperationException("The Aircurve window program was not found next to the service.")}\" --tray");
+        else key.DeleteValue(Name, throwOnMissingValue: false);
     }
 }
 

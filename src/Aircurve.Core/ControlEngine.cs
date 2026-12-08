@@ -91,7 +91,10 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
             var mixes = cfg.Mixes.ToDictionary(kv => kv.Key, kv => ResolveMix(kv.Value));
 
-            if (now - _lastProcessScan >= ProcessScanEvery)
+            // Listing every running program is the most expensive thing in a tick, so it only happens
+            // when some profile actually waits for an app.
+            if (cfg.Profiles.Values.All(p => p.Processes.Count == 0)) _running = new HashSet<string>();
+            else if (now - _lastProcessScan >= ProcessScanEvery)
             {
                 try { _running = processes.RunningProcessNames(); } catch { /* keep last list */ }
                 _lastProcessScan = now;

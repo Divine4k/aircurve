@@ -22,6 +22,8 @@ public sealed class LhmHardware(ILogger<LhmHardware> log) : IHardware
         IsMemoryEnabled = true,
         IsPsuEnabled = true,
     };
+    private const long SlowEveryMs = 15_000;
+    private long _slowReadAt = -SlowEveryMs;
     private readonly Dictionary<string, ISensor> _byId = new();
     private IReadOnlyList<SensorInfo> _sensors = [];
     private IReadOnlyList<ControlInfo> _controls = [];
@@ -44,9 +46,14 @@ public sealed class LhmHardware(ILogger<LhmHardware> log) : IHardware
         var sensors = new List<SensorInfo>();
         var controls = new List<ControlInfo>();
         _byId.Clear();
+        // Drives and memory sticks change slowly and are costly to ask (a SMART query, a bus read), and asking a
+        // hard disk every second can keep it from spinning down. They are read every 15 seconds; everything
+        // that fans depend on is read every time.
+        var slowToo = Environment.TickCount64 - _slowReadAt >= SlowEveryMs;
+        if (slowToo) _slowReadAt = Environment.TickCount64;
         foreach (var hw in AllHardware())
         {
-            hw.Update();
+            if (slowToo || hw.HardwareType is not (HardwareType.Storage or HardwareType.Memory)) hw.Update();
             foreach (var s in hw.Sensors)
             {
                 var id = s.Identifier.ToString();

@@ -31,7 +31,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly HttpClient _http = new() { BaseAddress = new Uri(Program.ServiceUrl), Timeout = TimeSpan.FromSeconds(3) };
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _profiles = new("Profile");
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 3000 };
     private DashboardForm? _window;
 
     public TrayContext(bool openWindow)
@@ -61,10 +61,13 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task RefreshAsync()
     {
+        var installing = false;
         try
         {
-            using var doc = JsonDocument.Parse(await _http.GetStringAsync("api/state"));
+            // One small answer made for the tray, not the whole list of sensors.
+            using var doc = JsonDocument.Parse(await _http.GetStringAsync("api/tray"));
             var root = doc.RootElement;
+            installing = root.TryGetProperty("update", out var update) && update.GetString() == "installing";
             var mixes = root.GetProperty("mixes").EnumerateObject()
                 .Where(p => p.Value.ValueKind == JsonValueKind.Number)
                 .Select(p => (p.Name, Value: p.Value.GetSingle())).ToList();
@@ -81,22 +84,15 @@ internal sealed class TrayContext : ApplicationContext
             _tray.Text = "Aircurve: service not running";
             SetIcon(Color.Gray);
         }
-        await StepAsideForUpdateAsync();
+        if (installing) StepAsideForUpdate();
     }
 
     /// <summary>
     /// When the service starts installing an update, setup has to replace this program's files.
     /// Close, and leave a hidden helper that opens Aircurve again once setup has finished.
     /// </summary>
-    private async Task StepAsideForUpdateAsync()
+    private void StepAsideForUpdate()
     {
-        try
-        {
-            using var doc = JsonDocument.Parse(await _http.GetStringAsync("api/update"));
-            if (doc.RootElement.GetProperty("state").GetString() != "installing") return;
-        }
-        catch { return; }
-
         var exe = Environment.ProcessPath;
         if (exe != null)
         {

@@ -3,6 +3,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Aircurve.Service</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- A background service on a desktop PC: the small collector, not the one built for busy web servers.
+         That alone keeps memory several times lower on a CPU with many cores. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
