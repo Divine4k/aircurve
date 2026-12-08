@@ -225,3 +225,10 @@ details.more[open] summary { margin-bottom: 10px; }
 .fan-head .rename .pen { color: var(--faint); font-size: 12px; opacity: 0; }
 .fan-head .rename:hover .pen, .fan-head .rename:focus-visible .pen { opacity: 1; }
 .fan-head .name-edit { flex: 1; min-width: 0; font-weight: 600; padding: 3px 7px; }
+
+/* which curves are in use */
+.ccard.live { border-color: rgba(0,208,200,.45); }
+.cgrid.idle .ccard { opacity: .72; }
+.cgrid.idle .ccard:hover, .cgrid.idle .ccard:focus-within { opacity: 1; }
+.cuse { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 13px; line-height: 1.5; }
+.h2note { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--faint); }

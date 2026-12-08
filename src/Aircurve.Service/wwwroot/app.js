@@ -337,7 +337,11 @@ function slideManual(name, percent) {
 
 // Cheap live updates on editor tabs (do not rebuild inputs the user is typing in).
 function updateLive() {
-  if (tab === "curves") { drawNowMarker(); updateCurveCards(); }
+  if (tab === "curves") {
+    // The grouping follows the running profile; rebuild it when that changes, unless something is being typed.
+    if (!ui.curveOpen && curveUse && curveUse !== curveUseKey() && !["INPUT", "SELECT"].includes(document.activeElement?.tagName)) render();
+    drawNowMarker(); updateCurveCards();
+  }
   if (tab === "fans") for (const el of document.querySelectorAll("[data-fanlive]")) {
     const f = state.fans.find((x) => x.name === el.dataset.fanlive);
     el.textContent = f ? `${fmt(f.applied)}% · ${f.rpm === null ? "no rpm" : fmt(f.rpm) + " rpm"}` : "not running";
@@ -433,7 +437,22 @@ function miniCurve(c) {
     h("line", { class: "nowline", y1: 0, y2: MINI.h }));
 }
 
-let curveCards = [];   // live parts of each card: { name, pct, temp, svg, dot }
+// Which curves are doing something this moment: curve -> the fans it drives, and for a curve inside a mix,
+// the mix curves it feeds. Fans on a fixed manual speed follow no curve.
+function curvesInUse() {
+  const drives = {}, feeds = {};
+  for (const f of state?.fans ?? []) if (!f.manual && draft.curves[f.curve]) (drives[f.curve] ??= []).push(f.name);
+  for (const name of Object.keys(drives)) for (const m of draft.curves[name].combine ?? []) if (draft.curves[m]) (feeds[m] ??= []).push(name);
+  return { drives, feeds };
+}
+const curveUseKey = () => JSON.stringify([state?.activeProfile, (state?.fans ?? []).map((f) => [f.name, f.curve, f.manual])]);
+// The profiles (and "everyday" fan settings) that would put a curve to work, for cards that are idle now.
+function curveProfiles(name) {
+  const direct = (n) => Object.entries(draft.profiles).filter(([, p]) => Object.values(p.fanCurves).includes(n)).map(([p]) => p);
+  const mixes = Object.entries(draft.curves).filter(([, c]) => c.combine?.includes(name)).map(([n]) => n);
+  return [...new Set([...direct(name), ...mixes.flatMap(direct)])];
+}
+let curveCards = [], curveUse = "";   // live parts of each card: { name, pct, temp, svg, dot }
 function updateCurveCards() {
   for (const card of curveCards) {
     const now = curveNow(card.name);
@@ -450,8 +469,10 @@ function updateCurveCards() {
   }
 }
 
-function curveCard(name) {
+function curveCard(name, use) {
   const c = draft.curves[name];
+  const driving = use.drives[name] ?? [], feeding = use.feeds[name] ?? [], active = driving.length + feeding.length > 0;
+  const profiles = active ? [] : curveProfiles(name);
   c.combine ??= []; c.function ??= "max";
   const mix = c.combine.length > 0 || c.mix;
   const users = curveUsers(name);
@@ -476,14 +497,19 @@ function curveCard(name) {
       h("div", { class: "minibox", title: "Open the editor", onclick: open }, live.svg, live.dot));
   }
   curveCards.push(live);
-  return h("div", { class: `card ccard${mix ? " mixcard" : ""}` },
+  return h("div", { class: `card ccard${mix ? " mixcard" : ""}${active ? " live" : ""}` },
     h("div", { class: "head" },
       h("span", { class: "ckind", title: mix ? "Mix curve" : "Curve" }, mix ? "⤨" : "◢"),
       h("strong", { style: "min-width:0;overflow-wrap:anywhere" }, name),
       h("button", { class: "small", style: "margin-left:auto", onclick: open }, "Edit")),
     body,
     h("div", { class: "cread" }, pct, live.temp ?? h("span", { class: "hint", style: "margin:0" }, "right now")),
-    h("div", { class: "hint", style: "margin:6px 0 0", title: users.join(", ") }, users.length ? `Used by ${new Set(users.map((u) => u.split(" in ")[0])).size} fan${new Set(users.map((u) => u.split(" in ")[0])).size === 1 ? "" : "s"}` : "Not used yet"));
+    active
+      ? h("div", { class: "cuse" },
+        driving.length ? h("div", {}, h("span", { class: "badge run" }, "Driving now"), " ", driving.join(", ")) : null,
+        feeding.length ? h("div", {}, h("span", { class: "badge day" }, "Part of"), " ", feeding.join(", ")) : null)
+      : h("div", { class: "hint", style: "margin:6px 0 0", title: users.join(", ") },
+        profiles.length ? `Idle now. Used in ${profiles.join(", ")}.` : users.length ? "Idle now." : "Not used by any fan."));
 }
 
 function renderCurves() {
@@ -499,7 +525,20 @@ function renderCurves() {
         h("button", { class: "small", onclick: () => addCurve(false) }, "+ Curve"),
         h("button", { class: "small", onclick: () => addCurve(true) }, "+ Mix curve"),
         h("button", { class: "small", title: "Puts back the recommended Cooler, GPU, Case and Pump curves and the Silent, Balanced and Gaming profiles. Curves you added yourself are kept.", onclick: () => resetCurves() }, "↺ Recommended setup")),
-      names.length ? h("div", { class: "cgrid" }, names.map(curveCard)) : h("div", { class: "empty" }, "No curves yet."));
+      ...(() => {
+        if (!names.length) return [h("div", { class: "empty" }, "No curves yet.")];
+        const use = curvesInUse();
+        curveUse = curveUseKey();
+        const on = names.filter((n) => use.drives[n] || use.feeds[n]), off = names.filter((n) => !on.includes(n));
+        // The curves that fans follow directly come first, then the ones they are mixed from.
+        on.sort((a, b) => !!use.drives[b] - !!use.drives[a]);
+        return [
+          h("h2", {}, "In use right now", state?.activeProfile ? h("span", { class: "h2note" }, ` · ${state.activeProfile} profile`) : null),
+          on.length ? h("div", { class: "cgrid" }, on.map((n) => curveCard(n, use))) : h("div", { class: "empty" }, "No fan is following a curve right now."),
+          off.length ? h("h2", {}, "Idle", h("span", { class: "h2note" }, " · used by other profiles, or not at all")) : null,
+          off.length ? h("div", { class: "cgrid idle" }, off.map((n) => curveCard(n, use))) : null,
+        ];
+      })());
     updateCurveCards();
     return;
   }
