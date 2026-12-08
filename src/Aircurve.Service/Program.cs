@@ -170,6 +170,15 @@ api.MapGet("/lights", (ControlEngine e) => Results.Ok(e.Lights));
 api.MapGet("/update", (Updater u) => Results.Ok(u.Status));
 api.MapPost("/update/check", async (Updater u) => Results.Ok(await u.CheckAsync()));
 api.MapPost("/update/install", (Updater u) => u.StartInstall());
+api.MapPost("/hub/lighttest/{variant:int}", async (int variant, ControlEngine e, IServiceProvider sp) =>
+{
+    if (sp.GetService<LianLiUniHub>() is not { } hub) return Results.Ok(new LianLiUniHub.LightTestResult(false, "The fan hub driver is not running here.", 0));
+    if (variant is < 1 or > 4) return Results.BadRequest();
+    var result = await Task.Run(() => hub.RunLightTest(variant));
+    // Put the saved lighting back on every part.
+    e.ResendLights();
+    return Results.Ok(result);
+});
 api.MapPost("/monitor/reset", (ControlEngine e) => { e.ResetMinMax(); return Results.Ok(); });
 api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start(fan));
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));

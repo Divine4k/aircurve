@@ -434,6 +434,63 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         }
     }
 
+    public sealed record LightTestResult(bool Ok, string Message, double UpdatesPerSecond);
+
+    /// <summary>
+    /// Plays a rainbow across the fans for a few seconds, sending colors one of four ways, and reports
+    /// how many full updates per second got out. The hub cannot say whether it showed them, so the
+    /// person watching the fans is the judge of which way looks smooth.
+    /// 1: as usual. 2: colors only, without the "show it" packet after each. 3: over the USB control
+    /// pipe. 4: both.
+    /// </summary>
+    public LightTestResult RunLightTest(int variant, double seconds = 6)
+    {
+        lock (_sync)
+        {
+            if (_dev == null) return new(false, "The fan hub is not connected.", 0);
+            if (_model.Lights != LightKind.V2) return new(false, "This test is only for the SL V2 hub.", 0);
+            var skipShow = variant is 2 or 4;
+            var control = variant is 3 or 4;
+            var cfg = settings();
+            var ports = Enumerable.Range(0, Ports).Where(p => cfg.FansPerPort[p] > 0).ToList();
+            if (ports.Count == 0) return new(false, "No fan groups are set up on the hub.", 0);
+            void Out(byte[] packet)
+            {
+                if (control) _dev!.WriteControl(packet); else _dev!.Write(packet);
+                _sleep(TimeSpan.FromMilliseconds(1));
+            }
+            try
+            {
+                PrepareLights();
+                _sleep(TimeSpan.FromMilliseconds(30));
+                foreach (var port in ports)
+                    Send([ReportId, 0x10, 0x60, (byte)((port << 4) + Math.Min(cfg.FansPerPort[port], _model.MaxFans))], pauseMs: 8);
+
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var frames = 0;
+                while (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds < seconds)
+                {
+                    var t = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+                    foreach (var port in ports)
+                    {
+                        var leds = new Rgb[Math.Min(cfg.FansPerPort[port], _model.MaxFans) * LedsPerFan];
+                        for (var i = 0; i < leds.Length; i++) leds[i] = LightEffects.Hue((double)i / leds.Length + t * 0.4);
+                        Out(ColorPacket(_model, port, leds));
+                        if (!skipShow || frames == 0) Out([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00]);
+                    }
+                    frames++;
+                }
+                var fps = frames / System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+                Array.Fill(_fanCountSent, DateTimeOffset.MinValue);
+                return new(true, $"{fps:0} updates per second were sent.", fps);
+            }
+            catch (Exception e)
+            {
+                return new(false, $"The hub refused this way of sending ({e.Message}).", 0);
+            }
+        }
+    }
+
     private void Send(byte[] report, int pauseMs)
     {
         _dev!.Write(report);

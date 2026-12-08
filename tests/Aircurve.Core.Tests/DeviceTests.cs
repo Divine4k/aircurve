@@ -130,6 +130,23 @@ public class DeviceTests
     }
 
     [Fact]
+    public void Light_test_can_leave_out_the_show_packet_after_the_first_frame()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(new HidCandidate("v2", 0x0CF2, 0xA103, "LianLi-UNI FAN-SL V2", 353, 65, 0, [0xE0]));
+        var cfg = new LianLiSettings { FansPerPort = [3, 0, 0, 1] };
+        var hub = new LianLiUniHub(hid, () => cfg, sleep: _ => { });
+        hub.Open();
+        hid.Written.Clear();
+        var result = hub.RunLightTest(2, seconds: 0.05);
+        Assert.True(result.Ok);
+        var colors = hid.Written.Count(w => w[1] is 0x30 or 0x33);
+        var shows = hid.Written.Count(w => w[1] is 0x10 or 0x13 && w[2] == 0x01);
+        Assert.True(colors > 4);
+        Assert.Equal(2, shows);     // one per fan group, on the first frame only
+    }
+
+    [Fact]
     public void Newer_hub_models_use_their_own_commands()
     {
         var hid = new FakeHid();

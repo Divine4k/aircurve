@@ -314,6 +314,12 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         }
     }
 
+    /// <summary>Forgets what was sent, so the saved lighting is sent to every part again.</summary>
+    public void ResendLights()
+    {
+        lock (_lightGate) { _effects.Clear(); _lastFrames.Clear(); }
+    }
+
     /// <summary>True while any device runs a moving effect, so the caller knows fast frames are worth it.</summary>
     public bool LightsAnimated { get; private set; }
     public IReadOnlyList<LightState> Lights { get { lock (_lightGate) return _lights; } }

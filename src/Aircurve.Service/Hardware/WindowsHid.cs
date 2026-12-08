@@ -57,6 +57,18 @@ internal sealed class WindowsHidDevice : IHidDevice
             throw new Win32Exception(Marshal.GetLastWin32Error(), "USB write failed");
     }
 
+    public void WriteControl(ReadOnlySpan<byte> report)
+    {
+        var buffer = new byte[Math.Max(report.Length, _outLength)];
+        report.CopyTo(buffer);
+        if (!HidD_SetOutputReport(_handle, buffer, (uint)buffer.Length))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "USB control write failed");
+    }
+
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool HidD_SetOutputReport(SafeFileHandle handle, byte[] buffer, uint length);
+
     public byte[] GetInputReport(byte reportId)
     {
         var buffer = new byte[_inLength];

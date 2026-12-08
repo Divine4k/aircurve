@@ -761,6 +761,8 @@ function lightInfo(index) {
 }
 
 let usbInfo = null;
+let fanTestBusy = false;
+const fanTestResults = {};
 function renderLighting() {
   previews = [];
   draft.lighting.forEach(normalizeRule);
@@ -803,11 +805,25 @@ function renderLighting() {
   if (!has("graphics card")) missing.push(["Graphics card", draft.devices.gpuLighting === false ? "Turned off in Settings." : usbInfo?.gpuStatus ?? "Looking for an MSI GeForce card…"]);
   if (!has("corsair")) missing.push(["Memory (RAM)", draft.devices.ramLighting === false ? "Turned off in Settings." : usbInfo?.ramStatus ?? "Looking for Corsair RGB memory…"]);
 
+  // Four ways of sending colors to the fan hub. The hub can't report what it showed, so the person judges.
+  const fanTest = has("lian li") ? h("div", { class: "card" },
+    h("div", { class: "hint", style: "margin:0 0 12px" }, "Each test plays a rainbow moving around the fans for 6 seconds, sent a different way. Watch the fans and note which test looks smooth. Fan speeds hold still during a test, and your saved lighting comes back after."),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [1, 2, 3, 4].map((n) =>
+      h("button", { class: "small", disabled: fanTestBusy, onclick: async () => {
+        fanTestBusy = true; fanTestResults[n] = "Running, watch the fans…"; render();
+        try { const r = await (await api.send("POST", "hub/lighttest/" + n)).json(); fanTestResults[n] = r.message; }
+        catch { fanTestResults[n] = "The test could not be started."; }
+        fanTestBusy = false; if (tab === "lighting") render();
+      } }, "Test " + n))),
+    Object.keys(fanTestResults).length ? h("div", { class: "hint", style: "margin:12px 0 0" },
+      Object.entries(fanTestResults).map(([n, text]) => h("div", {}, `Test ${n}: ${text}`))) : null) : null;
+
   mount(...[
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
     h("h2", {}, "Effect"), all,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
+    fanTest ? h("h2", {}, "Fan smoothness test") : null, fanTest,
     h("h2", {}, "Not lit by Aircurve yet"),
     h("div", { class: "panel" }, h("table", { class: "t" }, h("tbody", {}, missing.map(([name, why, action]) =>
       h("tr", {}, h("td", { style: "white-space:nowrap;font-weight:600" }, name), h("td", { style: "color:var(--muted)" }, why), h("td", { style: "text-align:right" }, action ?? "")))))),

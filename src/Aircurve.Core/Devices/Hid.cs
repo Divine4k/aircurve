@@ -14,6 +14,8 @@ public interface IHidDevice : IDisposable
     byte[] GetInputReport(byte reportId);
     byte[] GetFeature(byte reportId, int length);
     void SetFeature(ReadOnlySpan<byte> report);
+    /// <summary>Sends an output report over the control pipe instead of the device's usual one.</summary>
+    void WriteControl(ReadOnlySpan<byte> report) => Write(report);
 }
 
 public interface IHidBus
