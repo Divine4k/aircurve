@@ -340,7 +340,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 var frame = new Rgb[Math.Max(1, dev.FrameLeds)];
                 // Patterns and sweeps depend on where each LED sits in the case, which only Aircurve knows.
                 var scene = rule.Mode == LightMode.Scene;
-                var across = scene || (rule.Across == LightSpread.Build && LightEffects.Spatial(rule.Mode));
+                var across = scene;
                 if (scene) LightScenes.Render(rule, seconds, Placed(cfg, dev).Positions, frame);
                 else LightEffects.Render(rule, seconds, rule.Mode == LightMode.Temperature && _lightTemps.TryGetValue(rule.Sensor ?? "", out var temp) ? temp : null, frame,
                     across ? AlongBuild(cfg, dev, rule.Direction) : default);
@@ -415,8 +415,8 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     /// <summary>Where each LED of a device sits in the case, from where the part was placed in the layout.</summary>
     private (string Key, Vec3[] Positions) Placed(AircurveConfig cfg, LightDeviceInfo dev)
     {
-        var part = cfg.Layout.FirstOrDefault(p => p.Device.Length > 0 && dev.Name.Contains(p.Device, StringComparison.OrdinalIgnoreCase))
-            ?? LightLayout.Default(dev.Name, dev.Type, lighting!.Devices.Count(d => d.Type == dev.Type && d.Index < dev.Index));
+        // The layout view is gone, so every part sits at the usual spot for its kind.
+        var part = LightLayout.Default(dev.Name, dev.Type, lighting!.Devices.Count(d => d.Type == dev.Type && d.Index < dev.Index));
         var leds = Math.Max(1, dev.FrameLeds);
         var key = $"{dev.Name}|{leds}|{part.X:0.###}|{part.Y:0.###}|{part.Z:0.###}|{part.Facing}|{part.Along}|{part.Flip}|{part.Count}";
         if (_placed.TryGetValue(dev.Index, out var known) && known.Key == key) return known;

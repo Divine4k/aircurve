@@ -198,21 +198,3 @@ table.mon tr[data-mon]:hover td { background: var(--panel-2); }
 details.more { margin-top: 12px; }
 details.more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 details.more[open] summary { margin-bottom: 10px; }
-
-/* 3D layout view */
-.layoutcard { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
-.layout3d { width: 100%; height: 440px; display: block; border-radius: 8px; background: radial-gradient(ellipse at 50% 40%, #171b1f 0%, #0b0d0f 75%); cursor: grab; touch-action: none; }
-.layout3d:active { cursor: grabbing; }
-.layoutctl .fields { display: flex; flex-direction: column; gap: 10px; }
-.layoutctl .f input[type=range] { width: 100%; }
-@media (max-width: 980px) { .layoutcard { grid-template-columns: 1fr; } }
-
-/* pattern picker and fan group list */
-.scenes { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
-.scene { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--muted); cursor: pointer; font-size: 12px; }
-.scene:hover { color: var(--text); border-color: var(--faint); }
-.scene.on { border-color: var(--accent); color: var(--text); box-shadow: 0 0 0 1px var(--accent); }
-.scene .thumb { width: 100%; aspect-ratio: 80 / 52; border-radius: 5px; background: #0b0d0f; display: block; }
-.groups { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
-.group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-.group select { max-width: 230px; }

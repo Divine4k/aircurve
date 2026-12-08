@@ -421,26 +421,54 @@ public class LayoutTests
         Assert.True(At(0.9, 0.15).R > 0);
     }
 
+}
+
+public class NewEffectTests
+{
     [Fact]
-    public void An_effect_across_the_build_uses_each_parts_place_and_is_never_handed_to_the_part()
+    public void Every_moving_effect_changes_over_time_on_strips_and_single_lights()
     {
-        var light = new SimulatedLighting();
-        light.NativeDevices.Add(0);
-        var cfg = new AircurveConfig
+        foreach (var mode in Enum.GetValues<LightMode>().Where(m => LightEffects.Animated(m) && m != LightMode.Scene))
         {
-            Lighting = { new LightRule { Device = "*", Mode = LightMode.Rainbow, Across = LightSpread.Build, Direction = LightDirection.LeftToRight } },
-            Layout =
+            var rule = new LightRule { Mode = mode, Color = "#FF8000", Colors = ["#FF0000", "#0000FF", "#00FF00"], Speed = 70, Brightness = 100 };
+            foreach (var n in new[] { 1, 10, 64 })
             {
-                new LayoutPart { Device = "port 1", X = 0.1 }, new LayoutPart { Device = "port 2", X = 0.1 },
-                new LayoutPart { Device = "port 3", X = 0.6 },
-            },
-        };
-        var e = new ControlEngine(new FakeHardware(), light, new FakeProcesses(), () => cfg);
-        e.Tick(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        Assert.Empty(light.Effects);
-        // Two parts at the same place show the same colors; one further along shows different ones.
-        Assert.Equal(e.Lights[0].Leds, e.Lights[1].Leds);
-        Assert.NotEqual(e.Lights[0].Color, e.Lights[2].Color);
+                // Real clock times, a few seconds of frames: something must light up and something must change.
+                var frames = Enumerable.Range(0, 240).Select(f =>
+                {
+                    var leds = new Rgb[n];
+                    LightEffects.Render(rule, 1_796_700_000 + f / 30.0, null, leds);
+                    return leds;
+                }).ToList();
+                Assert.True(frames.Any(f => f.Any(c => c != Rgb.Black)), $"{mode} stays dark on {n} LEDs");
+                Assert.True(frames.Any(f => !f.SequenceEqual(frames[0])), $"{mode} does not move on {n} LEDs");
+            }
+        }
+    }
+
+    [Fact]
+    public void Effects_with_chance_in_them_move_smoothly_from_frame_to_frame()
+    {
+        foreach (var mode in new[] { LightMode.Fire, LightMode.Aurora, LightMode.Candle, LightMode.Twinkle, LightMode.Confetti })
+        {
+            var rule = new LightRule { Mode = mode, Color = "#FF8000", Colors = ["#00FF88", "#00C8FF", "#7A3CFF"], Speed = 50 };
+            var (a, b) = (new Rgb[32], new Rgb[32]);
+            for (var f = 0; f < 300; f++)
+            {
+                LightEffects.Render(rule, 1_796_700_000 + f / 60.0, null, a);
+                LightEffects.Render(rule, 1_796_700_000 + (f + 1) / 60.0, null, b);
+                for (var i = 0; i < 32; i++)
+                    Assert.True(Math.Abs(a[i].R - b[i].R) < 70 && Math.Abs(a[i].G - b[i].G) < 70 && Math.Abs(a[i].B - b[i].B) < 70, $"{mode} jumps at frame {f}");
+            }
+        }
+    }
+
+    [Fact]
+    public void A_palette_effect_needs_two_colors_to_be_valid()
+    {
+        var cfg = new AircurveConfig();
+        cfg.Lighting.Add(new LightRule { Mode = LightMode.Police, Colors = ["#FF0000"] });
+        Assert.NotEmpty(ConfigValidator.Validate(cfg));
     }
 }
 

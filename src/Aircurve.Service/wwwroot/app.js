@@ -588,12 +588,20 @@ function gradientCss(stops) {
 // ----- effects (the same maths the service runs, so the preview is true to the hardware) -----
 const EFFECTS = [
   ["static", "Single color"], ["breathing", "Breathing"], ["spectrum", "Color cycle"], ["rainbow", "Rainbow wave"],
-  ["gradient", "Flowing gradient"], ["comet", "Comet"], ["scene", "Patterns"], ["temperature", "Follow temperature"], ["off", "Off"],
+  ["gradient", "Flowing gradient"], ["colorShift", "Color shift"], ["wave", "Wave"], ["pulse", "Heartbeat"], ["comet", "Comet"],
+  ["rainbowComet", "Rainbow comet"], ["meteorRain", "Meteor rain"], ["spinner", "Spinner"], ["chase", "Chase"], ["bounce", "Bounce"],
+  ["wipe", "Color wipe"], ["twinkle", "Twinkle"], ["confetti", "Confetti"], ["fire", "Fire"], ["candle", "Candle"], ["aurora", "Aurora"],
+  ["lightning", "Lightning"], ["police", "Police"], ["strobe", "Strobe"], ["scene", "Patterns"], ["temperature", "Follow temperature"], ["off", "Off"],
 ];
+// Which controls each effect needs. LightEffects.UsesColor / UsesPalette in the service say the same.
+const USES_COLOR = new Set(["static", "breathing", "comet", "pulse", "strobe", "wave", "chase", "bounce", "spinner", "twinkle", "lightning", "candle", "meteorRain"]);
+const USES_PALETTE = new Set(["gradient", "colorShift", "wipe", "aurora", "police"]);
+const HAS_DIRECTION = new Set(["rainbow", "gradient", "comet", "wave", "chase", "spinner", "meteorRain", "rainbowComet"]);
+const DEFAULT_PALETTE = { aurora: ["#00ff88", "#00c8ff", "#7a3cff"], police: ["#ff0000", "#0030ff"], wipe: ["#ff2a6d", "#2f6bff", "#00d0c8"] };
 // Animated patterns the whole PC mimics. The service draws them (LightScenes.cs); this is only the menu.
 const SCENES = [["plasma", "Plasma"], ["aurora", "Aurora"], ["fire", "Fire"], ["ripples", "Ripples"], ["swirl", "Swirl"],
   ["lava", "Lava lamp"], ["rain", "Rain"], ["scanner", "Scanner"], ["stars", "Starlight"], ["bands", "Color bands"]];
-const MOVING = new Set(["breathing", "spectrum", "rainbow", "gradient", "comet", "scene"]);
+const MOVING = new Set(EFFECTS.map(([id]) => id).filter((id) => !["static", "temperature", "off"].includes(id)));
 const frac = (v) => v - Math.floor(v);
 const hexRgb = (hex) => { const v = parseInt((hex || "#000000").slice(1), 16) || 0; return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
 const mixRgb = (a, b, t) => a.map((x, i) => x + (b[i] - x) * Math.max(0, Math.min(1, t)));
@@ -602,7 +610,8 @@ function hue(hv) {
   return [[255, f * 255, 0], [(1 - f) * 255, 255, 0], [0, 255, f * 255], [0, (1 - f) * 255, 255], [f * 255, 0, 255], [255, 0, (1 - f) * 255]][Math.floor(x) % 6];
 }
 function effectPeriod(mode, speed) {
-  const [slow, fast] = { breathing: [9, 1.2], spectrum: [40, 3], comet: [5, 0.6] }[mode] ?? [16, 1.5];
+  const [slow, fast] = { breathing: [9, 1.2], spectrum: [40, 3], comet: [5, 0.6], rainbowComet: [5, 0.6], pulse: [2.4, 0.7], strobe: [1.5, 0.25],
+    colorShift: [30, 2], wave: [6, 0.5], chase: [6, 0.5], spinner: [6, 0.5], bounce: [5, 0.7], wipe: [12, 1.5], police: [2, 0.5], meteorRain: [8, 1.2] }[mode] ?? [16, 1.5];
   return slow * Math.pow(fast / slow, Math.max(0, Math.min(100, speed ?? 50)) / 100);
 }
 function temperatureRgb(rule) {
@@ -616,13 +625,35 @@ function temperatureRgb(rule) {
   }
   return hexRgb(stops[stops.length - 1].color);
 }
-// along: for an effect that sweeps across the build, how far along the sweep each LED sits (0 to 1).
-function renderEffect(rule, seconds, n, along) {
-  if (along && along.length === n && ["rainbow", "gradient", "comet"].includes(rule.mode)) return renderAcross(rule, seconds, along);
+// The same repeatable "random" numbers and smooth noise as LightEffects.Hash / Noise in the service.
+function fxHash(a, b) {
+  let x = (Math.imul(a, 374761393) + Math.imul(b, 668265263)) | 0;
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+function fxNoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  let fx = x - xi, fy = y - yi;
+  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+  const top = fxHash(xi, yi) + (fxHash(xi + 1, yi) - fxHash(xi, yi)) * fx;
+  const bottom = fxHash(xi, yi + 1) + (fxHash(xi + 1, yi + 1) - fxHash(xi, yi + 1)) * fx;
+  return top + (bottom - top) * fy;
+}
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const fxBeat = (phase, start) => { const x = (phase - start) / 0.14; return x >= 0 && x <= 1 ? Math.pow(Math.sin(Math.PI * x), 2) : 0; };
+// A point on a palette that loops back to its first color.
+function palSample(pal, position) {
+  if (pal.length === 1) return pal[0];
+  const x = position * pal.length, k = Math.floor(x) % pal.length;
+  return mixRgb(pal[k], pal[(k + 1) % pal.length], x - Math.floor(x));
+}
+function renderEffect(rule, seconds, n) {
   let phase = frac(seconds / effectPeriod(rule.mode, rule.speed));
   if (rule.reverse) phase = 1 - phase;
   const base = hexRgb(rule.color), out = [];
   const pal = (rule.colors?.length ? rule.colors : [rule.color]).map(hexRgb);
+  const random = (seconds % 4096) * 0.4 * Math.pow(10, Math.max(0, Math.min(100, rule.speed ?? 50)) / 100);
+  const dim = (k) => base.map((x) => x * k);
   for (let i = 0; i < n; i++) {
     let c;
     switch (rule.mode) {
@@ -641,6 +672,61 @@ function renderEffect(rule, seconds, n, along) {
         const behind = (rule.reverse ? frac((i - head) / n) : frac((head - i) / n)) * n;
         c = base.map((x) => x * (behind < tail ? Math.pow(1 - behind / tail, 2) : 0)); break;
       }
+      case "pulse": c = dim(0.05 + 0.95 * Math.max(fxBeat(phase, 0), 0.7 * fxBeat(phase, 0.18))); break;
+      case "strobe": c = phase < 0.12 ? base : [0, 0, 0]; break;
+      case "colorShift": c = palSample(pal, phase); break;
+      case "wave": c = dim(0.08 + 0.92 * (0.5 + 0.5 * Math.cos(2 * Math.PI * ((i / n) * (n >= 12 ? 2 : 1) - phase)))); break;
+      case "chase": {
+        const x = frac((i / n) * Math.max(1, Math.round(n / 8)) - phase);
+        c = dim(clamp01((0.25 - Math.abs(x - 0.25)) / 0.08)); break;
+      }
+      case "bounce": {
+        const there = phase < 0.5 ? phase * 2 : 2 - phase * 2;
+        if (n === 1) { c = dim(0.1 + 0.9 * there); break; }
+        c = dim(Math.pow(Math.max(0, 1 - Math.abs(i - there * (n - 1)) / Math.max(1.5, n / 8)), 2)); break;
+      }
+      case "spinner": c = dim(Math.pow(frac((i / n) * Math.max(1, Math.round(n / 8)) - phase), 3)); break;
+      case "wipe": {
+        const at = phase * pal.length, k = Math.min(pal.length - 1, Math.floor(at));
+        c = (i + 0.5) / n <= at - k ? pal[k] : pal[(k + pal.length - 1) % pal.length]; break;
+      }
+      case "twinkle": case "confetti": {
+        const confetti = rule.mode === "confetti", at = random + fxHash(i, 1) * 8, beat = Math.floor(at);
+        const spark = fxHash(i, beat) < (confetti ? 0.4 : 0.3) ? Math.pow(Math.sin(Math.PI * (at - beat)), 2) : 0;
+        c = confetti ? hue(fxHash(beat, i + 77)).map((x) => x * spark) : dim(0.12 + 0.88 * spark); break;
+      }
+      case "fire": {
+        const heat = 0.25 + 0.75 * (0.65 * fxNoise(i * 0.35, random * 1.6) + 0.35 * fxNoise(i * 0.9 + 40, random * 3.1));
+        c = [255 * Math.min(1, heat * 1.5), 255 * clamp01((heat - 0.35) * 1.4) * 0.85, 255 * clamp01((heat - 0.8) * 2) * 0.4]; break;
+      }
+      case "aurora": {
+        const where = (fxNoise(i * 0.12, random * 0.35) * (pal.length - 1)) / pal.length, k = 0.3 + 0.7 * fxNoise(i * 0.2 + 50, random * 0.5);
+        c = palSample(pal, where).map((x) => x * k); break;
+      }
+      case "lightning": {
+        const storm = random * 0.6, slot = Math.floor(storm), into = storm - slot;
+        const flash = fxHash(slot, 9) < 0.45 && into < 0.5 ? (fxHash(slot, 100 + Math.floor(into * 16)) > 0.4 ? 1 : 0.25) * (1 - into * 2) : 0;
+        c = mixRgb(base, [255, 255, 255], 0.6).map((x) => x * (0.04 + 0.96 * flash)); break;
+      }
+      case "police": {
+        const leftTurn = phase < 0.5, into = frac(phase * 2), on = into < 0.3 || (into > 0.45 && into < 0.75);
+        const isLeft = n === 1 ? leftTurn : i < n / 2;
+        c = on && isLeft === leftTurn ? (isLeft ? pal[0] : pal[pal.length > 1 ? 1 : 0]) : [0, 0, 0]; break;
+      }
+      case "candle": c = dim(0.35 + 0.65 * (0.7 * fxNoise(3.3, random * 2.2) + 0.3 * fxNoise(i * 0.5 + 9, random * 3.5))); break;
+      case "meteorRain": {
+        let level = 0;
+        for (let m = 0; m < 3; m++) {
+          const behind = frac(phase * (m + 1) + m * 0.37 - (n === 1 ? 0 : i / n));
+          if (behind < 0.2) level = Math.max(level, Math.pow(1 - behind / 0.2, 2) * (1 - 0.25 * m));
+        }
+        c = dim(level); break;
+      }
+      case "rainbowComet": {
+        if (n === 1) { c = hue(phase).map((x) => x * Math.pow(1 - phase, 2)); break; }
+        const behind = frac(phase - i / n);
+        c = hue(i / n + phase).map((x) => x * (behind < 0.4 ? Math.pow(1 - behind / 0.4, 2) : 0)); break;
+      }
       default: c = base;
     }
     const k = rule.mode === "off" ? 1 : Math.max(0, Math.min(100, rule.brightness ?? 100)) / 100;
@@ -649,28 +735,8 @@ function renderEffect(rule, seconds, n, along) {
   return out;
 }
 
-// Same maths as LightEffects.RenderAcross in the service.
-function renderAcross(rule, seconds, along) {
-  const phase = frac(seconds / effectPeriod(rule.mode, rule.speed)), base = hexRgb(rule.color);
-  const pal = (rule.colors?.length ? rule.colors : [rule.color]).map(hexRgb);
-  const tail = 0.35, head = phase * (1 + tail), k = Math.max(0, Math.min(100, rule.brightness ?? 100)) / 100;
-  return along.map((a) => {
-    const u = rule.reverse ? 1 - a : a;
-    let c;
-    if (rule.mode === "rainbow") c = hue(frac(u - phase));
-    else if (rule.mode === "gradient") {
-      const x = frac(u - phase) * pal.length, i = Math.floor(x) % pal.length;
-      c = pal.length === 1 ? pal[0] : mixRgb(pal[i], pal[(i + 1) % pal.length], x - Math.floor(x));
-    } else {
-      const behind = head - u;
-      c = base.map((v) => v * (behind >= 0 && behind < tail ? Math.pow(1 - behind / tail, 2) : 0));
-    }
-    return c.map((v) => Math.round(v * k));
-  });
-}
-
 function normalizeRule(r) {
-  r.across ??= "part"; r.direction ??= "leftToRight"; r.scene ??= "plasma";
+  r.across = "part"; r.direction ??= "leftToRight"; r.scene ??= "plasma";
   r.colors ??= []; r.speed ??= 50; r.brightness ??= 100; r.reverse ??= false; r.gradient ??= []; r.color ??= "#2f6bff";
   return r;
 }
@@ -682,14 +748,14 @@ function effectEditor(r) {
   const color = (get, set) => h("input", { type: "color", value: get(), oninput: (e) => { set(e.target.value); changed(); } });
   const slider = (label, key) => field(label, h("input", { type: "range", min: 0, max: 100, value: r[key], oninput: (e) => { r[key] = +e.target.value; changed(); } }));
   const body = [];
-  if (["static", "breathing", "comet"].includes(r.mode)) body.push(field("Color", color(() => r.color, (v) => (r.color = v))));
-  if (r.mode === "gradient") body.push(field("Colors", h("div", { class: "stops" },
+  if (USES_COLOR.has(r.mode)) body.push(field("Color", color(() => r.color, (v) => (r.color = v))));
+  if (USES_PALETTE.has(r.mode)) body.push(field("Colors", h("div", { class: "stops" },
     r.colors.map((c, j) => h("span", { class: "stop" }, color(() => r.colors[j], (v) => (r.colors[j] = v)),
       h("button", { class: "small danger", disabled: r.colors.length <= 2, title: "Remove this color", onclick: () => { r.colors.splice(j, 1); changed(); render(); } }, "✕"))),
     h("button", { class: "small", disabled: r.colors.length >= 8, onclick: () => { r.colors.push("#ffffff"); changed(); render(); } }, "+ Color"))));
   if (r.mode === "scene") {
     body.push(h("div", { style: "flex-basis:100%" },
-      h("div", { class: "hint", style: "margin:0 0 8px" }, "A moving picture behind your PC. Every light shows the color of the picture at the spot where it sits, so place your parts in the view below."),
+      h("div", { class: "hint", style: "margin:0 0 8px" }, "A moving picture behind your PC. Every light shows the color of the picture at the spot where it sits, with each part at the usual spot for its kind."),
       h("div", { class: "fxpick" }, SCENES.map(([id, label]) => h("button", { class: r.scene === id ? "on" : "", onclick: () => { r.scene = id; changed(); render(); } }, label)))));
     body.push(field(r.colors.length ? "Colors" : "Colors: rainbow", h("div", { class: "stops" },
       r.colors.map((c, j) => h("span", { class: "stop" }, color(() => r.colors[j], (v) => (r.colors[j] = v)),
@@ -710,18 +776,14 @@ function effectEditor(r) {
   }
   if (MOVING.has(r.mode)) body.push(slider("Speed", "speed"));
   if (r.mode !== "off") body.push(slider("Brightness", "brightness"));
-  if (["rainbow", "gradient", "comet"].includes(r.mode))
-    body.push(field("Runs", select([["part", "Around each part"], ["build", "Across the whole build"]], r.across, (v) => (r.across = v))));
-  if (["rainbow", "gradient", "comet"].includes(r.mode) && r.across === "build")
-    body.push(field("Sweeps", select([["leftToRight", "Left to right"], ["bottomToTop", "Bottom to top"], ["backToFront", "Back to front"], ["fromCenter", "Out from the middle"]], r.direction, (v) => (r.direction = v))));
-  if (["rainbow", "gradient", "comet"].includes(r.mode))
+  if (HAS_DIRECTION.has(r.mode))
     body.push(field("Direction", select([["false", "Forward"], ["true", "Backward"]], String(r.reverse), (v) => (r.reverse = v === "true"))));
   return h("div", { class: "fx" },
     h("div", { class: "fxpick" }, EFFECTS.map(([id, label]) => h("button", { class: r.mode === id ? "on" : "", onclick: () => {
       r.mode = id;
       if (id === "temperature" && !r.gradient.length) r.gradient = [{ temperature: 35, color: "#2f6bff" }, { temperature: 50, color: "#00d0c8" }, { temperature: 65, color: "#ffb000" }, { temperature: 80, color: "#ff2a1a" }];
       if (id === "temperature" && !r.sensor) r.sensor = Object.keys(draft.mixes)[0] ?? "";
-      if (id === "gradient" && r.colors.length < 2) r.colors = ["#2f6bff", "#00d0c8", "#b14cff"];
+      if (USES_PALETTE.has(id) && (r.colors.length < 2 || id === "police")) r.colors = [...(DEFAULT_PALETTE[id] ?? ["#2f6bff", "#00d0c8", "#b14cff"])];
       changed(); render();
     } }, label))),
     body.length ? h("div", { class: "fields", style: "margin:14px 0 0" }, body) : null);
@@ -786,7 +848,6 @@ function paintPreviews() {
       else el.style.background = css;
     });
   }
-  paintLayout(seconds);
   requestAnimationFrame(paintPreviews);
 }
 
@@ -848,7 +909,6 @@ function renderLighting() {
           h("button", { class: own ? "on" : "", onclick: () => setOwn(true) }, "Own effect"))),
       ledPreview(d, () => effective(d)),
       h("div", { class: "hint", style: "margin:-6px 0 10px", "data-lightinfo": d.index }, lightInfo(d.index)),
-      isBoardFans(d) ? fanGroupList(d) : null,
       own ? effectEditor(own) : null);
   });
 
@@ -866,15 +926,6 @@ function renderLighting() {
   mount(...[
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
     h("h2", {}, "Effect"), all, fanRoute,
-    hardware.lights.length ? h("h2", {}, "Your PC") : null,
-    hardware.lights.length ? h("div", { class: "card" },
-      h("div", { class: "head" }, h("strong", {}, "Background animation"), h("span", { class: "hint", style: "margin:0" }, "Pick one and your whole PC copies it: every light shows the color of the picture where it sits.")),
-      scenePicker(everything, (id) => {
-        if (!everything) { everything = newRule("*"); draft.lighting.push(everything); }
-        everything.mode = "scene"; everything.scene = id;
-        changed(); render();
-      })) : null,
-    hardware.lights.length ? layoutCard(effective, () => everything) : null,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),
     h("h2", {}, "Not lit by Aircurve yet"),

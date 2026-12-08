@@ -4,7 +4,11 @@ using System.Text.Json.Serialization;
 namespace Aircurve.Core;
 
 public enum MixMode { Max, Min, Average }
-public enum LightMode { Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet, Scene }
+public enum LightMode
+{
+    Static, Temperature, Off, Breathing, Spectrum, Rainbow, Gradient, Comet, Scene,
+    Pulse, Strobe, ColorShift, Wave, Chase, Bounce, Spinner, Wipe, Twinkle, Confetti, Fire, Aurora, Lightning, Police, Candle, MeteorRain, RainbowComet,
+}
 /// <summary>Whether a moving effect runs around each part by itself or sweeps across the whole case.</summary>
 public enum LightSpread { Part, Build }
 public enum LightDirection { LeftToRight, BottomToTop, BackToFront, FromCenter }
@@ -239,8 +243,8 @@ public static class ConfigValidator
             errors.Add($"Default profile '{c.DefaultProfile}' does not exist.");
         foreach (var rule in c.Lighting.Concat(c.Profiles.Values.SelectMany(p => p.Lighting ?? new())))
         {
-            if (rule.Mode is LightMode.Static or LightMode.Breathing or LightMode.Comet && !Rgb.TryParse(rule.Color, out _)) errors.Add($"Light color '{rule.Color}' is not valid.");
-            if (rule.Mode == LightMode.Gradient && (rule.Colors.Count < 2 || rule.Colors.Any(x => !Rgb.TryParse(x, out _))))
+            if (LightEffects.UsesColor(rule.Mode) && !Rgb.TryParse(rule.Color, out _)) errors.Add($"Light color '{rule.Color}' is not valid.");
+            if (LightEffects.UsesPalette(rule.Mode) && (rule.Colors.Count < 2 || rule.Colors.Any(x => !Rgb.TryParse(x, out _))))
                 errors.Add($"The gradient for '{rule.Device}' needs at least two valid colors.");
             if (rule.Speed is < 0 or > 100 || rule.Brightness is < 0 or > 100) errors.Add($"Lighting for '{rule.Device}': speed and brightness go from 0 to 100.");
             if (rule.Mode == LightMode.Temperature)
