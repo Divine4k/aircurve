@@ -144,6 +144,7 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
     private readonly List<ILightProvider> _providers = providers.ToList();
     private List<ILightDevice> _devices = new();
 
+    private const int SlowBelowFps = 10;
     public Action<Exception>? OnError { get; set; }
     public bool Connected => _devices.Count > 0;
     public IReadOnlyList<LightDeviceInfo> Devices =>
@@ -154,9 +155,14 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
         var found = new List<ILightDevice>();
         foreach (var p in _providers)
         {
-            try { found.AddRange(p.Discover()); }
+            try
+            {
+                // Slow parts get their own sender so they can't hold up the fast ones.
+                foreach (var d in p.Discover()) found.Add(d.MaxFps <= SlowBelowFps ? new Devices.QueuedLight(d) : d);
+            }
             catch (Exception e) { OnError?.Invoke(e); }
         }
+        foreach (var old in _devices.OfType<IDisposable>()) old.Dispose();
         _devices = found;
     }
 
@@ -175,6 +181,7 @@ public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : IL
 
     public void Dispose()
     {
+        foreach (var old in _devices.OfType<IDisposable>()) old.Dispose();
         foreach (var p in _providers) p.Dispose();
     }
 }

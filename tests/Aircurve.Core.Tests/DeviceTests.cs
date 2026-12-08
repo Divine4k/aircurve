@@ -326,3 +326,44 @@ public class ReleaseTests
         Assert.False(Releases.IsTrustedUrl(null));
     }
 }
+
+public class MsiGpuTests
+{
+    private sealed class FakeBus(uint subsystem, bool answers) : II2cBus, IGpuI2c
+    {
+        public List<(byte Reg, byte Value)> Writes { get; } = new();
+        public string Name => "GeForce RTX 4070 Ti";
+        public uint DeviceId => 0x278210DE;
+        public uint SubsystemId => subsystem;
+        public byte ReadByte(byte address, byte register) => answers && address == 0x68 ? (byte)0 : throw new IOException("no answer");
+        public void WriteByte(byte address, byte register, byte value) { Assert.Equal(0x68, address); Writes.Add((register, value)); }
+        public IReadOnlyList<II2cBus> Buses() => [this];
+    }
+
+    [Fact]
+    public void Msi_card_gets_a_static_color_and_setup_only_once()
+    {
+        var bus = new FakeBus(0x51321462, answers: true);
+        var gpu = new MsiGpuLights(bus, () => true, sleep: _ => { });
+        var light = gpu.Discover().Single();
+        light.SetColor(new Rgb(1, 2, 3));
+        Assert.Equal([(0x2E, 0), (0x22, 0x1C), (0x30, 1), (0x31, 2), (0x32, 3), (0x36, 100), (0x22, 0x13)], bus.Writes.Select(w => ((int)w.Reg, (int)w.Value)));
+        bus.Writes.Clear();
+        light.SetColor(new Rgb(4, 5, 6));
+        Assert.Equal([(0x30, 4), (0x31, 5), (0x32, 6), (0x22, 0x13)], bus.Writes.Select(w => ((int)w.Reg, (int)w.Value)));
+    }
+
+    [Fact]
+    public void Other_brands_and_cards_without_a_lighting_chip_are_left_alone()
+    {
+        var asus = new FakeBus(0x88881043, answers: true);
+        Assert.Empty(new MsiGpuLights(asus, () => true, sleep: _ => { }).Discover());
+        var ventus = new FakeBus(0x51361462, answers: false);
+        var gpu = new MsiGpuLights(ventus, () => true, sleep: _ => { });
+        Assert.Empty(gpu.Discover());
+        Assert.Contains("no lighting chip", gpu.Status);
+        Assert.Empty(asus.Writes);
+        Assert.Empty(ventus.Writes);
+    }
+}
+

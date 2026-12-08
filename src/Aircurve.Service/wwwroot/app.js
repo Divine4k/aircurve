@@ -750,7 +750,8 @@ function renderLighting() {
   if (!has("msi") && !has("motherboard")) missing.push(["Motherboard lights and RGB headers",
     draft.devices.msiLighting ? "Turned on. It appears here after you save, if the board answers." : "Turned off, so the board keeps its own default lighting.",
     draft.devices.msiLighting ? null : h("button", { class: "small", onclick: () => { draft.devices.msiLighting = true; changed(); render(); } }, "Turn on")]);
-  missing.push(["Graphics card", "Not supported yet. Each card brand needs its own driver."]);
+  if (!has("graphics card")) missing.push(["Graphics card", draft.devices.gpuLighting === false ? "Turned off in Settings." : usbInfo?.gpuStatus ?? "Looking for an MSI GeForce card…"]);
+  missing.push(["RAM", "Not supported yet. Corsair Vengeance lighting is being worked on."]);
 
   mount(...[
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
@@ -917,7 +918,8 @@ function renderSettings() {
     h("div", { class: "panel" }, h("div", { class: "fields" },
       field("Lighting on", h("input", { type: "checkbox", checked: draft.lightingEnabled, onchange: (e) => { draft.lightingEnabled = e.target.checked; changed(); } })),
       field("NZXT Kraken ring and logo", h("input", { type: "checkbox", checked: draft.devices.krakenLighting, onchange: (e) => { draft.devices.krakenLighting = e.target.checked; changed(); } })),
-      field("MSI motherboard LEDs and RGB headers", h("input", { type: "checkbox", checked: draft.devices.msiLighting, onchange: (e) => { draft.devices.msiLighting = e.target.checked; changed(); } }))),
+      field("MSI motherboard LEDs and RGB headers", h("input", { type: "checkbox", checked: draft.devices.msiLighting, onchange: (e) => { draft.devices.msiLighting = e.target.checked; changed(); } })),
+      field("MSI graphics card", h("input", { type: "checkbox", checked: draft.devices.gpuLighting !== false, onchange: (e) => { draft.devices.gpuLighting = e.target.checked; changed(); } }))),
       h("p", { class: "hint", style: "margin-bottom:0" }, "MSI lighting is off to start with because it writes to the motherboard's lighting chip. Aircurve only changes colors and never saves them to the board, so a restart brings back what was there.")),
     h("h2", {}, "Updates"),
     h("div", { class: "panel" },

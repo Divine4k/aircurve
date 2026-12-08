@@ -42,6 +42,8 @@ public sealed class DeviceSettings
     public bool KrakenLighting { get; set; } = true;
     /// <summary>MSI Mystic Light writes to the board's lighting chip. Off until turned on.</summary>
     public bool MsiLighting { get; set; }
+    /// <summary>Lighting on an MSI GeForce card, through the NVIDIA driver. Nothing is saved to the card.</summary>
+    public bool GpuLighting { get; set; } = true;
 }
 
 public sealed class LianLiSettings

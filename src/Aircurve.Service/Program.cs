@@ -36,6 +36,11 @@ else
         var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Aircurve.Devices");
         return new LianLiUniHub(bus, () => store.Current.Devices.LianLi, m => log.LogInformation("{Message}", m));
     });
+    builder.Services.AddSingleton(sp =>
+    {
+        var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Aircurve.Devices");
+        return new MsiGpuLights(new NvidiaI2c(), () => store.Current.Devices.GpuLighting, m => log.LogInformation("{Message}", m));
+    });
     builder.Services.AddSingleton<LhmHardware>();
     builder.Services.AddSingleton<IHardware>(sp =>
     {
@@ -53,6 +58,7 @@ else
             sp.GetRequiredService<LianLiUniHub>(),
             new KrakenX3Lights(bus, () => store.Current.Devices.KrakenLighting, Info),
             new MsiMysticLight(bus, () => store.Current.Devices.MsiLighting, Info),
+            sp.GetRequiredService<MsiGpuLights>(),
         ]) { OnError = e => log.LogWarning("Lighting: {Message}", e.Message) };
     });
 }
@@ -137,6 +143,7 @@ api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
             {
                 drivers,
                 hubStatus = sp.GetService<LianLiUniHub>()?.Status,
+                gpuStatus = sp.GetService<MsiGpuLights>()?.Status,
                 // Everything from Lian Li's two USB vendor ids, recognised or not, so an
                 // unknown hub model can be told apart from a hub Windows can't see at all.
                 lianLiHid = UsbScan.LianLiVendors.SelectMany(v => usb.Find(v, [])).ToList(),
