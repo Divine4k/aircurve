@@ -62,6 +62,8 @@ builder.Services.AddSingleton(sp => new ControlEngine(
     sp.GetRequiredService<IProcessSource>(), () => store.Current));
 builder.Services.AddSingleton<CalibrationJobs>();
 builder.Services.AddHostedService<EngineHost>();
+builder.Services.AddSingleton<Updater>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Updater>());
 
 var app = builder.Build();
 
@@ -120,6 +122,9 @@ api.MapGet("/devices", (ControlEngine e) =>
         catch (Exception ex) { return Results.Problem(ex.Message); }
     }
 });
+api.MapGet("/update", (Updater u) => Results.Ok(u.Status));
+api.MapPost("/update/check", async (Updater u) => Results.Ok(await u.CheckAsync()));
+api.MapPost("/update/install", (Updater u) => u.StartInstall());
 api.MapPost("/monitor/reset", (ControlEngine e) => { e.ResetMinMax(); return Results.Ok(); });
 api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start(fan));
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));

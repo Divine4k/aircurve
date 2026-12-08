@@ -21,6 +21,16 @@ public sealed class AircurveConfig
     public string DefaultProfile { get; set; } = "";
     public bool LightingEnabled { get; set; } = true;
     public DeviceSettings Devices { get; set; } = new();
+    public UpdateSettings Updates { get; set; } = new();
+}
+
+public sealed class UpdateSettings
+{
+    /// <summary>GitHub repository whose releases hold new versions, as owner/name.</summary>
+    public string Repository { get; set; } = "Divine4k/aircurve";
+    /// <summary>Only needed while the repository is private: a read-only GitHub token.</summary>
+    public string Token { get; set; } = "";
+    public bool CheckAutomatically { get; set; } = true;
 }
 
 /// <summary>Settings for Aircurve's own USB drivers.</summary>

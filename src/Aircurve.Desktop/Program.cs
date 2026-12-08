@@ -81,6 +81,37 @@ internal sealed class TrayContext : ApplicationContext
             _tray.Text = "Aircurve: service not running";
             SetIcon(Color.Gray);
         }
+        await StepAsideForUpdateAsync();
+    }
+
+    /// <summary>
+    /// When the service starts installing an update, setup has to replace this program's files.
+    /// Close, and leave a hidden helper that opens Aircurve again once setup has finished.
+    /// </summary>
+    private async Task StepAsideForUpdateAsync()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await _http.GetStringAsync("api/update"));
+            if (doc.RootElement.GetProperty("state").GetString() != "installing") return;
+        }
+        catch { return; }
+
+        var exe = Environment.ProcessPath;
+        if (exe != null)
+        {
+            var args = _window is { IsDisposed: false, Visible: true } ? "" : " -ArgumentList '--tray'";
+            var script = "Start-Sleep 10; $n = 0; while ((Get-Process -Name 'AircurveSetup*' -ErrorAction SilentlyContinue) -and $n -lt 300) { Start-Sleep 1; $n++ }; " +
+                         $"Start-Sleep 3; Start-Process -FilePath '{exe.Replace("'", "''")}'{args}";
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe",
+                    $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{script}\"")
+                { UseShellExecute = false, CreateNoWindow = true });
+            }
+            catch { /* the Start menu shortcut still works */ }
+        }
+        Quit();
     }
 
     private Color _iconColor;

@@ -6,9 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      VERSION: 0.2.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -19,12 +24,27 @@ jobs:
       - name: Publish
         shell: pwsh
         run: |
-          dotnet publish src/Aircurve.Service -c Release -r win-x64 --self-contained -o out/Aircurve/service
-          dotnet publish src/Aircurve.Desktop -c Release -r win-x64 --self-contained -o out/Aircurve/desktop
-          Copy-Item scripts/install.ps1, scripts/uninstall.ps1, scripts/Install.cmd out/Aircurve/
+          dotnet publish src/Aircurve.Service -c Release -r win-x64 --self-contained -p:Version=$env:VERSION -o out/Aircurve/service
+          dotnet publish src/Aircurve.Desktop -c Release -r win-x64 --self-contained -p:Version=$env:VERSION -o out/Aircurve/desktop
           # The PawnIO driver installer rides along, so setup needs no other downloads.
           Invoke-WebRequest https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe -OutFile out/Aircurve/PawnIO_setup.exe
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:VERSION" "/DSource=$PWD\out\Aircurve" installer\aircurve.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: Aircurve-win-x64
-          path: out/Aircurve
+          name: AircurveSetup
+          path: out/AircurveSetup.exe
+      # Every build on main becomes a release. The app's Update button installs the newest one.
+      - name: Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = git log -1 --pretty=%s
+          gh release create "v$env:VERSION" out/AircurveSetup.exe --title "Aircurve $env:VERSION" --notes "$notes" --target $env:GITHUB_SHA

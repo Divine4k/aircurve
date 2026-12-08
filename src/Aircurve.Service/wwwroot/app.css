@@ -29,7 +29,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tabs button { background: none; border: 0; padding: 8px 12px; border-radius: 8px; color: var(--muted); cursor: pointer; }
 .tabs button:hover { color: var(--text); background: var(--panel); }
 .tabs button[aria-current="page"] { color: var(--text); background: var(--panel-2); }
-.profiles { margin-left: auto; display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 999px; }
+.profiles { display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 999px; }
 .profiles button { border: 0; background: none; padding: 6px 14px; border-radius: 999px; cursor: pointer; color: var(--muted); }
 .profiles button:hover { color: var(--text); }
 .profiles button.on { background: var(--text); color: var(--bg); font-weight: 600; }
@@ -150,3 +150,8 @@ table.mon td { border-top: 0; }
 table.mon td.lo, table.mon td.hi { color: var(--muted); }
 table.mon tr:last-child td { padding-bottom: 12px; }
 table.mon tr[data-mon]:hover td { background: var(--panel-2); }
+
+/* Update button in the header */
+.top .tabs { margin-right: auto; }
+.update-pill { border: 1px solid var(--accent); color: var(--accent); background: rgba(0,208,200,.08); border-radius: 999px; padding: 6px 14px; cursor: pointer; font-weight: 600; white-space: nowrap; }
+.update-pill:hover:not(:disabled) { background: var(--accent); color: #031716; }

@@ -51,18 +51,26 @@ Settings live in `C:\ProgramData\Aircurve\config.json`. On first start Aircurve 
 The hardware this is set up for: MSI MAG Z690 Tomahawk WiFi, NZXT Kraken X73, Lian Li UNI FAN SL on a UNI HUB.
 
 1. **Close NZXT CAM and L-Connect and stop them starting with Windows** (or uninstall them). Two programs can't control the same pump or hub.
-2. Open the latest run of the [build workflow](../../actions/workflows/build.yml), download the **Aircurve-win-x64** artifact and unzip it.
-3. Double-click **Install.cmd** and click Yes when Windows asks for permission.
+2. Download **AircurveSetup.exe** from the [latest release](../../releases/latest) and run it.
+3. Pick where to install it, and whether you want the tray icon at startup and a desktop shortcut.
 
-That's all. The installer adds the PawnIO driver if it's missing, installs the service, and opens the dashboard. No hub cables or modes need changing.
+Setup adds the PawnIO driver if it's missing, installs the background service, and opens the dashboard.
 
-To remove it, right-click Start, open **Terminal (Admin)** and run `& "C:\Program Files\Aircurve\uninstall.ps1"`.
+## Updating
+
+Every change pushed to this repository is built into a new release. When one is available, an **Update** button appears in the top bar and under *Settings → Updates*. One click downloads the new setup and installs it silently; Aircurve restarts by itself in under a minute and keeps your settings.
+
+While this repository is private, GitHub only lets signed-in people download releases. Either make the repository public, or create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with read-only "Contents" access to this repository and paste it under *Settings → Updates*.
+
+## Uninstalling
+
+Use *Windows Settings → Apps → Installed apps → Aircurve → Uninstall*. It removes everything: the service, the program folder, your settings in `C:\ProgramData\Aircurve`, the window's data in `%LOCALAPPDATA%\Aircurve`, the startup entry, the shortcuts, and the PawnIO driver if Aircurve's setup was what installed it. Fans go back to BIOS control.
 
 ## First test (about 10 minutes)
 
 1. **Settings tab, "USB devices Aircurve found":** the Lian Li UNI HUB and NZXT Kraken should be listed. If one says "Not found", its vendor app is probably still running.
 2. **Settings tab, "Lian Li UNI HUB":** set how many fans are on each hub port, 0 for an empty port. Save.
-3. **Monitor tab:** check you see CPU, GPU and Kraken "Liquid" temperatures, and RPM for the motherboard headers, the pump and the Lian Li ports. If there are no motherboard fans, PawnIO didn't install.
+3. **Monitor tab:** check you see CPU, GPU and Kraken "Liquid" temperatures, and RPM for the motherboard headers, the pump and the Lian Li ports. If there are no motherboard fans, the PawnIO driver didn't install.
 4. **Fans tab:** each row is a motherboard header, the Kraken pump or a Lian Li port. Rename them to what's plugged in (for example "Front intake", "Radiator"). Remove rows for headers with nothing on them. If the radiator fans are on the PUMP_FAN header, give that row a case-fan curve, not the pump curve.
 5. **Calibrate** one fan at a time and listen. It goes to full speed, steps down until it stops, then finds where it starts again.
 6. **Curves tab:** drag the points to taste and click *Save and apply*. The dashed line shows the current temperature.
@@ -91,6 +99,8 @@ All on `http://127.0.0.1:47600/api`. Anything other than GET needs the header `X
 | GET / PUT | `/config` | Read or replace the config. PUT checks it first and returns `{ errors }` if it's wrong |
 | POST | `/profile` | `{ "name": "Gaming" }` locks a profile; `{ "name": null }` goes back to auto |
 | GET | `/devices` | The USB devices Aircurve's own drivers can see |
+| GET | `/update` | Installed and newest version, and update progress |
+| POST | `/update/check`, `/update/install` | Look for a new release; download and install it |
 | POST | `/monitor/reset` | Starts the lowest and highest values again |
 | POST | `/calibrate/{fan}` | Starts calibrating one fan; GET `/calibrate` shows progress |
 

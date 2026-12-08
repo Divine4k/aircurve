@@ -244,3 +244,40 @@ public class DeviceTests
         public void Dispose() { }
     }
 }
+
+public class ReleaseTests
+{
+    [Theory]
+    [InlineData("v0.2.15", "0.2.15")]
+    [InlineData("0.2.7+abc123", "0.2.7")]
+    [InlineData("1.4", "1.4.0")]
+    public void Versions_parse(string text, string expected) =>
+        Assert.Equal(Version.Parse(expected), Releases.ParseVersion(text));
+
+    [Fact]
+    public void Garbage_is_not_a_version() => Assert.Null(Releases.ParseVersion("latest"));
+
+    [Fact]
+    public void Reads_a_github_release()
+    {
+        const string json = """
+            {"tag_name":"v0.2.31","body":"Fix lighting","assets":[
+              {"name":"other.zip","url":"https://api.github.com/repos/a/b/releases/assets/1","size":5},
+              {"name":"AircurveSetup.exe","url":"https://api.github.com/repos/a/b/releases/assets/2","size":123}]}
+            """;
+        var r = Releases.Parse(json)!;
+        Assert.Equal(new Version(0, 2, 31), r.Version);
+        Assert.Equal("Fix lighting", r.Notes);
+        Assert.Equal(123, r.InstallerSize);
+        Assert.True(Releases.IsTrustedUrl(r.InstallerUrl));
+        Assert.True(r.Version > Releases.ParseVersion("0.2.9"));
+    }
+
+    [Fact]
+    public void Only_github_api_downloads_are_trusted()
+    {
+        Assert.False(Releases.IsTrustedUrl("http://api.github.com/x"));
+        Assert.False(Releases.IsTrustedUrl("https://api.github.com.evil.example/x"));
+        Assert.False(Releases.IsTrustedUrl(null));
+    }
+}

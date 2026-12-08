@@ -32,6 +32,7 @@ const fmt = (v, d = 0) => (v === null || v === undefined || Number.isNaN(v) ? "�
 
 // ---------- state ----------
 let state = null;           // live engine state
+let update = null;          // update status from the service
 let hardware = { sensors: [], controls: [], lights: [] };
 let saved = null;           // config as the service has it
 let draft = null;           // config being edited
@@ -69,6 +70,68 @@ async function loadConfig() {
   if (!ui.curve || !draft.curves[ui.curve]) ui.curve = Object.keys(draft.curves)[0] || null;
 }
 async function loadHardware() { hardware = await api.get("hardware"); }
+
+async function pollUpdate() {
+  try {
+    const before = update;
+    update = await api.get("update");
+    // The service came back as a different version: load the new dashboard.
+    if (before && before.current !== update.current) { location.reload(); return; }
+    renderUpdatePill();
+    if (tab === "settings") renderUpdatePanel();
+  } catch { /* the service restarts during an update */ }
+  setTimeout(pollUpdate, update && (update.state === "downloading" || update.state === "installing") ? 1500 : 15000);
+}
+function startUpdate() {
+  api.send("POST", "update/install").then(async (r) => {
+    if (!r.ok) { const b = await r.json().catch(() => ({})); alertBar((b.errors ?? ["The update could not start."]).join(" ")); }
+    update = await api.get("update"); renderUpdatePill(); if (tab === "settings") renderUpdatePanel();
+    pollUpdateSoon();
+  });
+}
+let soonTimer = null;
+function pollUpdateSoon() {
+  clearInterval(soonTimer);
+  let n = 0;
+  soonTimer = setInterval(async () => {
+    try {
+      const u = await api.get("update");
+      if (update && u.current !== update.current) location.reload();
+      update = u; renderUpdatePill(); if (tab === "settings") renderUpdatePanel();
+      if (u.state === "error" || u.state === "idle") clearInterval(soonTimer);
+    } catch { /* restarting */ }
+    if (++n > 400) clearInterval(soonTimer);
+  }, 1500);
+}
+function renderUpdatePill() {
+  const el = $("updatePill");
+  if (!el || !update) return;
+  const busy = update.state === "downloading" || update.state === "installing";
+  el.hidden = !(update.available || busy);
+  el.disabled = busy;
+  el.textContent = update.state === "downloading" ? `Downloading ${update.progress}%` : update.state === "installing" ? "Installing…" : `Update to ${update.latest}`;
+  el.onclick = startUpdate;
+}
+function renderUpdatePanel() {
+  const panel = $("updatePanel");
+  if (!panel || !update) return;
+  const busy = update.state === "downloading" || update.state === "installing" || update.state === "checking";
+  const line = update.state === "downloading" ? `Downloading the new version… ${update.progress}%`
+    : update.state === "installing" ? "Installing. Aircurve restarts by itself in under a minute."
+    : update.state === "checking" ? "Checking…"
+    : update.available ? `Version ${update.latest} is ready to install.`
+    : update.latest ? "You have the newest version." : "Not checked yet.";
+  panel.replaceChildren(...[
+    h("div", { class: "row" },
+      h("div", {}, h("div", {}, "Installed version ", h("strong", { class: "num" }, update.current)),
+        h("div", { class: "hint", style: "margin:4px 0 0" }, line)),
+      h("span", { style: "margin-left:auto" }),
+      h("button", { class: "ghost", disabled: busy, onclick: async () => { update = await (await api.send("POST", "update/check")).json(); renderUpdatePill(); renderUpdatePanel(); } }, "Check for updates"),
+      update.available ? h("button", { class: "primary", disabled: busy, onclick: startUpdate }, `Update to ${update.latest}`) : null),
+    update.message && update.state !== "installing" ? h("div", { class: "alert " + (update.state === "error" ? "warn" : ""), style: "margin-top:12px" }, update.message) : null,
+    update.available && update.notes ? h("div", { class: "hint", style: "margin:12px 0 0;white-space:pre-wrap" }, "What's new: " + update.notes) : null,
+  ].filter(Boolean));
+}
 
 async function poll() {
   try {
@@ -610,6 +673,12 @@ function renderSettings() {
       field("NZXT Kraken ring and logo", h("input", { type: "checkbox", checked: draft.devices.krakenLighting, onchange: (e) => { draft.devices.krakenLighting = e.target.checked; changed(); } })),
       field("MSI motherboard LEDs and RGB headers", h("input", { type: "checkbox", checked: draft.devices.msiLighting, onchange: (e) => { draft.devices.msiLighting = e.target.checked; changed(); } }))),
       h("p", { class: "hint", style: "margin-bottom:0" }, "MSI lighting is off to start with because it writes to the motherboard's lighting chip. Aircurve only changes colors and never saves them to the board, so a restart brings back what was there.")),
+    h("h2", {}, "Updates"),
+    h("div", { class: "panel" },
+      h("div", { id: "updatePanel" }),
+      h("div", { class: "fields", style: "margin:16px 0 0" },
+        field("Check automatically", h("input", { type: "checkbox", checked: draft.updates.checkAutomatically, onchange: (e) => { draft.updates.checkAutomatically = e.target.checked; changed(); } })),
+        field("GitHub token (only while the repository is private)", h("input", { type: "password", style: "width:340px", autocomplete: "off", value: draft.updates.token, oninput: (e) => { draft.updates.token = e.target.value.trim(); changed(); } })))),
     h("h2", {}, "USB devices Aircurve found"),
     h("div", { class: "panel", id: "usbPanel" }, h("span", { class: "hint" }, "Looking…")),
     h("h2", {}, "Config file"),
@@ -619,6 +688,7 @@ function renderSettings() {
       h("button", { class: "ghost", onclick: () => { try { draft = JSON.parse(raw.value); changed(); alertBar("Loaded into the editor. Save to apply."); } catch (e) { alertBar("That isn't valid JSON: " + e.message); } } }, "Use this JSON"),
       h("button", { class: "ghost", onclick: () => { const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" })), download: "aircurve-config.json" }); a.click(); } }, "Download")));
   loadUsb();
+  renderUpdatePanel();
 }
 
 async function loadUsb() {
@@ -672,5 +742,6 @@ window.addEventListener("hashchange", () => { const t = location.hash.slice(1); 
   await poll();
   render();
   watchCalibration().catch(() => {});
+  pollUpdate();
   setInterval(poll, 1000);
 })();
