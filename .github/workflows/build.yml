@@ -28,6 +28,9 @@ jobs:
           dotnet publish src/Aircurve.Desktop -c Release -r win-x64 --self-contained -p:Version=$env:VERSION -o out/Aircurve/desktop
           # The PawnIO driver installer rides along, so setup needs no other downloads.
           Invoke-WebRequest https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe -OutFile out/Aircurve/PawnIO_setup.exe
+      - name: Fetch the WebView2 runtime installer
+        shell: pwsh
+        run: Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile out/Aircurve/MicrosoftEdgeWebview2Setup.exe
       - name: Build the installer
         shell: pwsh
         run: |

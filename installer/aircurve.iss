@@ -38,6 +38,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: "{#Source}\service\*"; DestDir: "{app}\service"; Flags: recursesubdirs ignoreversion
 Source: "{#Source}\desktop\*"; DestDir: "{app}\desktop"; Flags: recursesubdirs ignoreversion
+; Microsoft's installer for the WebView2 runtime, which draws Aircurve's window. Kept next to
+; the app so the window can repair itself if the runtime ever goes missing.
+Source: "{#Source}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{app}\desktop"; Flags: ignoreversion
 ; The PawnIO driver installer is only needed during setup.
 Source: "{#Source}\PawnIO_setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
@@ -103,6 +106,17 @@ begin
     or DirExists(ExpandConstant('{commonpf64}\PawnIO'));
 end;
 
+function WebView2Version(): String;
+var
+  V: String;
+begin
+  V := '';
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V) then
+    RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V);
+  if V = '0.0.0.0' then V := '';
+  Result := V;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopEverything();
@@ -125,6 +139,14 @@ begin
       RegWriteDWordValue(HKLM, 'Software\Aircurve', 'InstalledPawnIO', 1);
   end;
 
+  { The WebView2 runtime draws Aircurve's window. Windows 11 normally has it, but not always. }
+  if WebView2Version() = '' then
+  begin
+    WizardForm.StatusLabel.Caption := 'Installing the Microsoft WebView2 runtime (needs the internet)...';
+    if Exec(ExpandConstant('{app}\desktop\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+      RegWriteDWordValue(HKLM, 'Software\Aircurve', 'InstalledWebView2', 1);
+  end;
+
   { Earlier builds started the tray per user; the installer now does it for the whole PC. }
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Aircurve');
 
@@ -145,7 +167,9 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
   Cmd: String;
-  OursPawn: Cardinal;
+  OursPawn, OursWeb: Cardinal;
+  Find: TFindRec;
+  Base: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -162,6 +186,22 @@ begin
         RegQueryStringValue(HKLM32, PawnUninstallKey, 'QuietUninstallString', Cmd);
       if Cmd <> '' then
         Exec(ExpandConstant('{cmd}'), '/c "' + Cmd + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
+    { Same for the WebView2 runtime: remove it only if Aircurve's setup was what installed it. }
+    OursWeb := 0;
+    RegQueryDWordValue(HKLM, 'Software\Aircurve', 'InstalledWebView2', OursWeb);
+    if OursWeb = 1 then
+    begin
+      Base := ExpandConstant('{commonpf32}\Microsoft\EdgeWebView\Application\');
+      if FindFirst(Base + '*', Find) then
+      try
+        repeat
+          if (Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and FileExists(Base + Find.Name + '\Installer\setup.exe') then
+            Exec(Base + Find.Name + '\Installer\setup.exe', '--uninstall --msedgewebview --system-level --force-uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
+        until not FindNext(Find);
+      finally
+        FindClose(Find);
+      end;
     end;
   end;
 

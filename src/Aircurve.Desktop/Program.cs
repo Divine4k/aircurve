@@ -162,46 +162,98 @@ internal sealed class TrayContext : ApplicationContext
 
 internal sealed class DashboardForm : Form
 {
+    private readonly WebView2 _web;
+    private readonly Label _status;
+    private readonly Button _browser;
+
     public DashboardForm()
     {
         Text = "Aircurve";
         Width = 1320; Height = 900;
         MinimumSize = new Size(760, 520);
         BackColor = Color.FromArgb(13, 15, 17);
+        ForeColor = Color.FromArgb(230, 232, 234);
+        Font = new Font("Segoe UI", 10.5f);
         StartPosition = FormStartPosition.CenterScreen;
         Icon = Icons.Make(Color.FromArgb(0, 208, 200));
-        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
-        Controls.Add(web);
-        Load += async (_, _) =>
+
+        _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor, Visible = false };
+        _status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "Opening Aircurve…", Padding = new Padding(40) };
+        _browser = new Button
         {
-            try
-            {
-                var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
-                    null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aircurve", "WebView2"));
-                await web.EnsureCoreWebView2Async(env);
-                web.CoreWebView2.Navigate(Program.ServiceUrl);
-            }
-            catch (Exception)
-            {
-                // The embedded browser couldn't start on this PC. Show the same dashboard in an
-                // Edge app window instead (Edge ships with Windows), so the app still opens.
-                OpenInEdge();
-                Close();
-            }
+            Text = "Open in my browser instead", AutoSize = true, Visible = false, FlatStyle = FlatStyle.Flat,
+            Dock = DockStyle.Bottom, Height = 44, ForeColor = ForeColor, BackColor = Color.FromArgb(27, 31, 35),
         };
+        _browser.Click += (_, _) => OpenInBrowser();
+        Controls.Add(_web);
+        Controls.Add(_status);
+        Controls.Add(_browser);
+        Load += async (_, _) => await StartAsync();
     }
 
-    public static void OpenInEdge()
+    private async Task StartAsync()
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("msedge.exe", $"--app={Program.ServiceUrl} --window-size=1320,900") { UseShellExecute = true });
+            await ShowDashboardAsync();
+            return;
         }
-        catch
+        catch (Exception)
         {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Program.ServiceUrl) { UseShellExecute = true }); }
-            catch { /* nothing more we can do; the tray icon still works */ }
+            // Almost always: Microsoft's WebView2 runtime (the part Windows apps use to draw
+            // web-based windows) is missing or broken on this PC. Install it and try again.
         }
+
+        _status.Text = "Setting up Aircurve's window for the first time.\nThis takes about a minute and needs the internet…";
+        var installed = await Task.Run(InstallWebView2Runtime);
+        try
+        {
+            if (!installed) throw new InvalidOperationException("Microsoft's WebView2 runtime could not be installed.");
+            await ShowDashboardAsync();
+        }
+        catch (Exception e)
+        {
+            _status.Text = "Aircurve's window couldn't start.\n\n" + e.Message +
+                           "\n\nYour fans are still being controlled. Running AircurveSetup.exe again usually repairs this.";
+            _browser.Visible = true;
+        }
+    }
+
+    private async Task ShowDashboardAsync()
+    {
+        var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
+            null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aircurve", "WebView2"));
+        await _web.EnsureCoreWebView2Async(env);
+        var settings = _web.CoreWebView2.Settings;
+        // It's an app window, not a browser: no right-click browser menu, zoom keys or status bar.
+        settings.AreDefaultContextMenusEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = false;
+        settings.IsZoomControlEnabled = false;
+        _web.CoreWebView2.Navigate(Program.ServiceUrl);
+        _web.Visible = true;
+        _status.Visible = false;
+        _browser.Visible = false;
+    }
+
+    /// <summary>Runs Microsoft's own WebView2 installer, which setup places next to this program.</summary>
+    private static bool InstallWebView2Runtime()
+    {
+        try
+        {
+            var setup = Path.Combine(AppContext.BaseDirectory, "MicrosoftEdgeWebview2Setup.exe");
+            if (!File.Exists(setup)) return false;
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(setup, "/silent /install") { UseShellExecute = false, CreateNoWindow = true });
+            if (p == null) return false;
+            return p.WaitForExit(300_000);
+        }
+        catch { return false; }
+    }
+
+    private static void OpenInBrowser()
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Program.ServiceUrl) { UseShellExecute = true }); }
+        catch { /* no browser registered */ }
     }
 }
 
