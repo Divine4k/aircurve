@@ -153,7 +153,7 @@ api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
             return Results.Ok(new
             {
                 drivers,
-                hubStatus = sp.GetService<LianLiUniHub>()?.Status,
+                hubStatus = sp.GetService<LianLiUniHub>() is { } hub ? hub.Status + hub.LightTiming : null,
                 gpuStatus = sp.GetService<MsiGpuLights>()?.Status,
                 ramStatus = sp.GetService<CorsairRamLights>()?.Status,
                 // Everything from Lian Li's two USB vendor ids, recognised or not, so an

@@ -79,6 +79,9 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
         }
     }
 
+    private Rgb? _shown;
+    private int _failures;
+
     private void Set(Rgb color)
     {
         var bus = _bus ?? throw new InvalidOperationException("the graphics card is not connected");
@@ -88,17 +91,27 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
             {
                 Write(bus, RegUnknown, 0x00);
                 Write(bus, RegMode, ModeIdle);
+                _shown = null;
             }
-            Write(bus, RegRed, color.R);
-            Write(bus, RegGreen, color.G);
-            Write(bus, RegBlue, color.B);
+            // Every write costs time on this slow line, so only the parts of the color that changed are sent.
+            if (_shown?.R != color.R) Write(bus, RegRed, color.R);
+            if (_shown?.G != color.G) Write(bus, RegGreen, color.G);
+            if (_shown?.B != color.B) Write(bus, RegBlue, color.B);
             if (!_prepared) Write(bus, RegBrightness, 100);
-            Write(bus, RegMode, ModeStatic);
+            if (_shown != color) Write(bus, RegMode, ModeStatic);
+            _shown = color;
             _prepared = true;
+            _failures = 0;
+            if (Status.StartsWith("The graphics card missed")) Status = $"Connected: {bus.Name}.";
         }
         catch (Exception e)
         {
+            // The driver shares this line with its own work, so one refused frame is normal: skip it
+            // and carry on. Only a card that keeps refusing is treated as gone.
+            _shown = null;
+            if (++_failures < 25) { Status = $"The graphics card missed a color ({e.Message}); carrying on."; return; }
             _bus = null;
+            _failures = 0;
             Status = $"The graphics card stopped answering: {e.Message}";
             throw;
         }
@@ -106,7 +119,12 @@ public sealed class MsiGpuLights(IGpuI2c gpus, Func<bool> enabled, Action<string
 
     private void Write(II2cBus bus, byte register, byte value)
     {
-        bus.WriteByte(Address, register, value);
+        // The driver sometimes answers "busy"; a short wait and another try gets through.
+        for (var attempt = 0; ; attempt++)
+        {
+            try { bus.WriteByte(Address, register, value); break; }
+            catch (IOException) when (attempt < 3) { _sleep(TimeSpan.FromMilliseconds(30)); }
+        }
         // The chip needs a moment after each write.
         _sleep(TimeSpan.FromMilliseconds(20));
     }

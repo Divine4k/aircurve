@@ -43,7 +43,25 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     /// <summary>How long the last fan speed read took.</summary>
     public int RpmReadMs { get; private set; }
 
-    private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
+    private readonly Action<TimeSpan> _sleep = sleep ?? PreciseSleep;
+
+    /// <summary>
+    /// Windows rounds a short Thread.Sleep up to its timer tick, which can be 15 ms. Two of those per
+    /// port and frame made lighting crawl, so short pauses are waited out exactly instead.
+    /// </summary>
+    private static void PreciseSleep(TimeSpan time)
+    {
+        if (time <= TimeSpan.Zero) return;
+        if (time > TimeSpan.FromMilliseconds(3)) { Thread.Sleep(time); return; }
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (System.Diagnostics.Stopwatch.GetElapsedTime(started) < time) Thread.SpinWait(50);
+    }
+
+    /// <summary>How long the last color packet and the last "show it" packet took to send, for the status line.</summary>
+    public double ColorWriteMs { get; private set; }
+    public double CommitWriteMs { get; private set; }
+    public string LightTiming => _dev == null || ColorWriteMs == 0 ? "" :
+        $" Lighting: colors take {ColorWriteMs:0.#} ms and showing them {CommitWriteMs:0.#} ms per port.";
     // Fan speeds and lighting frames come from different threads and share one USB device.
     private readonly object _sync = new();
     private readonly DateTimeOffset[] _fanCountSent = new DateTimeOffset[Ports];
@@ -347,9 +365,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
                 Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 2);
                 _fanCountSent[port] = DateTimeOffset.UtcNow;
             }
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             Send(ColorPacket(_model, port, leds), pauseMs: 1);
+            var t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             // Static color, full brightness.
             Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: 1);
+            ColorWriteMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0, t1).TotalMilliseconds;
+            CommitWriteMs = System.Diagnostics.Stopwatch.GetElapsedTime(t1).TotalMilliseconds;
         }
         catch
         {
