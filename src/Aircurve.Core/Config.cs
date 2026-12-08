@@ -113,6 +113,14 @@ public sealed class FanCurve
     public float Hysteresis { get; set; } = 2;
     public float RampUpPerSecond { get; set; } = 25;
     public float RampDownPerSecond { get; set; } = 6;
+    /// <summary>A mix curve has no points of its own: it combines the speeds these other curves ask for.</summary>
+    public List<string> Combine { get; set; } = new();
+    public MixMode Function { get; set; } = MixMode.Max;
+
+    /// <summary>Set for a mix curve, also while it has no curves in it yet.</summary>
+    public bool Mix { get; set; }
+
+    [JsonIgnore] public bool IsMix => Mix || Combine.Count > 0;
 
     public float Evaluate(float temperature)
     {
@@ -213,8 +221,20 @@ public static class ConfigValidator
         if (c.PollIntervalMs is < 250 or > 10_000) errors.Add("pollIntervalMs must be between 250 and 10000.");
         foreach (var (name, curve) in c.Curves)
         {
-            if (string.IsNullOrWhiteSpace(curve.Sensor)) errors.Add($"Curve '{name}' has no sensor.");
-            if (curve.Points.Count == 0) errors.Add($"Curve '{name}' has no points.");
+            if (curve.IsMix)
+            {
+                if (curve.Combine.Count == 0) errors.Add($"Mix curve '{name}' needs at least one curve to combine.");
+                foreach (var member in curve.Combine)
+                {
+                    if (!c.Curves.TryGetValue(member, out var other)) errors.Add($"Mix curve '{name}' uses missing curve '{member}'.");
+                    else if (other.IsMix) errors.Add($"Mix curve '{name}' can only combine ordinary curves, and '{member}' is a mix curve.");
+                }
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(curve.Sensor)) errors.Add($"Curve '{name}' has no sensor.");
+                if (curve.Points.Count == 0) errors.Add($"Curve '{name}' has no points.");
+            }
             if (curve.Points.Any(p => p.Percent is < 0 or > 100)) errors.Add($"Curve '{name}' has a point outside 0-100%.");
             if (curve.Hysteresis < 0 || curve.RampUpPerSecond <= 0 || curve.RampDownPerSecond <= 0)
                 errors.Add($"Curve '{name}' needs a positive ramp and a hysteresis of 0 or more.");

@@ -314,7 +314,7 @@ function slideManual(name, percent) {
 
 // Cheap live updates on editor tabs (do not rebuild inputs the user is typing in).
 function updateLive() {
-  if (tab === "curves") drawNowMarker();
+  if (tab === "curves") { drawNowMarker(); updateCurveCards(); }
   if (tab === "fans") for (const el of document.querySelectorAll("[data-fanlive]")) {
     const f = state.fans.find((x) => x.name === el.dataset.fanlive);
     el.textContent = f ? `${fmt(f.applied)}% · ${f.rpm === null ? "no rpm" : fmt(f.rpm) + " rpm"}` : "not running";
@@ -376,33 +376,145 @@ function readSensor(name) {
   return state.sensors.find((s) => s.id === name)?.value ?? null;
 }
 
+// What a curve asks for right now, without hysteresis: { t: temperature, p: percent }, or null with no reading.
+// A mix curve reports the temperature of the curve that decides it.
+function curveNow(name, depth = 0) {
+  const c = draft.curves[name];
+  if (!c || depth > 1) return null;
+  if (c.combine?.length) {
+    const parts = c.combine.map((m) => curveNow(m, depth + 1));
+    if (parts.some((x) => !x)) return null;
+    const by = [...parts].sort((a, b) => a.p - b.p);
+    if (c.function === "min") return by[0];
+    if (c.function === "average") return { t: by[by.length - 1].t, p: parts.reduce((sum, x) => sum + x.p, 0) / parts.length };
+    return by[by.length - 1];
+  }
+  const t = readSensor(c.sensor);
+  return t === null || t === undefined ? null : { t, p: evalCurve(c.points, t) };
+}
+const curveUsers = (name) => draft.fans.filter((f) => f.curve === name).map((f) => f.name)
+  .concat(Object.entries(draft.profiles).flatMap(([p, pr]) => Object.entries(pr.fanCurves).filter(([, cv]) => cv === name).map(([f]) => `${f} in ${p}`)))
+  .concat(Object.entries(draft.curves).filter(([, cv]) => cv.combine?.includes(name)).map(([n]) => `the mix curve ${n}`));
+
+// Small picture of a curve for its card: 20 to 100 °C across, 0 to 100 % up.
+const MINI = { w: 240, h: 84 };
+const mx = (t) => ((clamp(t, G.tMin, G.tMax) - G.tMin) / (G.tMax - G.tMin)) * MINI.w;
+const my = (p) => 4 + (1 - p / 100) * (MINI.h - 8);
+function miniCurve(c) {
+  const pts = [...c.points].sort((a, b) => a.temperature - b.temperature);
+  const line = pts.length ? [[0, my(pts[0].percent)], ...pts.map((p) => [mx(p.temperature), my(p.percent)]), [MINI.w, my(pts[pts.length - 1].percent)]] : [];
+  const str = (a) => a.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ");
+  return h("svg", { class: "mini", viewBox: `0 0 ${MINI.w} ${MINI.h}`, preserveAspectRatio: "none" },
+    h("polygon", { class: "area", points: line.length ? str([...line, [MINI.w, MINI.h], [0, MINI.h]]) : "" }),
+    h("polyline", { class: "line", points: str(line) }),
+    h("line", { class: "nowline", y1: 0, y2: MINI.h }));
+}
+
+let curveCards = [];   // live parts of each card: { name, pct, temp, svg, dot }
+function updateCurveCards() {
+  for (const card of curveCards) {
+    const now = curveNow(card.name);
+    card.pct.textContent = now ? `${fmt(now.p, now.p < 10 ? 1 : 0)} %` : "– %";
+    if (card.temp) card.temp.textContent = now ? `${fmt(now.t, 1)} °C` : "no reading";
+    if (card.svg) {
+      const l = card.svg.querySelector(".nowline");
+      l.style.display = card.dot.style.display = now ? "" : "none";
+      if (now) {
+        l.setAttribute("x1", mx(now.t)); l.setAttribute("x2", mx(now.t));
+        card.dot.style.left = `${(mx(now.t) / MINI.w) * 100}%`; card.dot.style.top = `${(my(now.p) / MINI.h) * 100}%`;
+      }
+    }
+  }
+}
+
+function curveCard(name) {
+  const c = draft.curves[name];
+  c.combine ??= []; c.function ??= "max";
+  const mix = c.combine.length > 0 || c.mix;
+  const users = curveUsers(name);
+  const pct = h("span", { class: "big num" }), live = { name, pct };
+  const open = () => { ui.curve = name; ui.curveOpen = true; render(); };
+  const body = [];
+  if (mix) {
+    const free = Object.keys(draft.curves).filter((n) => n !== name && !draft.curves[n].combine?.length && !draft.curves[n].mix && !c.combine.includes(n));
+    body.push(
+      field("Takes the", select([["max", "Highest of these curves"], ["min", "Lowest of these curves"], ["average", "Average of these curves"]], c.function, (v) => { c.function = v; updateCurveCards(); })),
+      h("div", { class: "members" }, c.combine.map((m) => h("div", { class: "member" }, h("span", {}, m),
+        h("button", { class: "small danger", title: "Take this curve out of the mix", onclick: () => { c.combine.splice(c.combine.indexOf(m), 1); changed(); render(); } }, "✕"))),
+        c.combine.length ? null : h("div", { class: "hint", style: "margin:0" }, "Add at least one curve.")),
+      free.length ? h("select", { onchange: (e) => { if (e.target.value) { c.combine.push(e.target.value); changed(); render(); } } },
+        h("option", { value: "" }, "+ Add a curve"), free.map((n) => h("option", { value: n }, n))) : null);
+  } else {
+    live.temp = h("span", { class: "num" });
+    live.svg = miniCurve(c);
+    live.dot = h("i", { class: "nowdot" });
+    body.push(
+      field("Follows", h("select", { onchange: (e) => { c.sensor = e.target.value; changed(); updateCurveCards(); } }, sensorOptions(c.sensor))),
+      h("div", { class: "minibox", title: "Open the editor", onclick: open }, live.svg, live.dot));
+  }
+  curveCards.push(live);
+  return h("div", { class: `card ccard${mix ? " mixcard" : ""}` },
+    h("div", { class: "head" },
+      h("span", { class: "ckind", title: mix ? "Mix curve" : "Curve" }, mix ? "⤨" : "◢"),
+      h("strong", { style: "min-width:0;overflow-wrap:anywhere" }, name),
+      h("button", { class: "small", style: "margin-left:auto", onclick: open }, "Edit")),
+    body,
+    h("div", { class: "cread" }, pct, live.temp ?? h("span", { class: "hint", style: "margin:0" }, "right now")),
+    h("div", { class: "hint", style: "margin:6px 0 0", title: users.join(", ") }, users.length ? `Used by ${new Set(users.map((u) => u.split(" in ")[0])).size} fan${new Set(users.map((u) => u.split(" in ")[0])).size === 1 ? "" : "s"}` : "Not used yet"));
+}
+
 function renderCurves() {
-  const names = Object.keys(draft.curves);
-  const list = h("div", { class: "list" },
-    names.map((n) => h("button", { class: n === ui.curve ? "on" : "", onclick: () => { ui.curve = n; render(); } }, n)),
-    h("button", { onclick: addCurve }, "+ New curve"),
-    h("button", { title: "Put Quiet, Balanced, Performance and the pump curves back to how Aircurve set them up. Curves you added yourself are kept.", onclick: () => resetCurves() }, "↺ Reset all to default"));
+  curveCards = [];
+  for (const c of Object.values(draft.curves)) { c.combine ??= []; c.function ??= "max"; c.mix = !!c.mix || c.combine.length > 0; }
   const c = draft.curves[ui.curve];
-  if (!c) { mount(h("div", { class: "split" }, list, h("div", { class: "empty" }, "No curves yet."))); return; }
+  if (!ui.curveOpen || !c) {
+    ui.curveOpen = false;
+    const names = Object.keys(draft.curves);
+    mount(
+      h("div", { class: "row", style: "margin:0 0 14px;gap:8px;flex-wrap:wrap" },
+        h("span", { class: "hint", style: "margin:0;flex:1 1 320px" }, "Every curve follows its own temperature. A mix curve combines other curves, for example a fan that listens to both the graphics card and the cooler. Fans pick their curves on the Fans and Profiles pages."),
+        h("button", { class: "small", onclick: () => addCurve(false) }, "+ Curve"),
+        h("button", { class: "small", onclick: () => addCurve(true) }, "+ Mix curve"),
+        h("button", { class: "small", title: "Puts back the recommended Cooler, GPU, Case and Pump curves and the Silent, Balanced and Gaming profiles. Curves you added yourself are kept.", onclick: () => resetCurves() }, "↺ Recommended setup")),
+      names.length ? h("div", { class: "cgrid" }, names.map(curveCard)) : h("div", { class: "empty" }, "No curves yet."));
+    updateCurveCards();
+    return;
+  }
 
-  const users = draft.fans.filter((f) => f.curve === ui.curve).map((f) => f.name)
-    .concat(Object.entries(draft.profiles).flatMap(([p, pr]) => Object.entries(pr.fanCurves).filter(([, cv]) => cv === ui.curve).map(([f]) => `${f} in ${p}`)));
-
+  const mix = c.combine.length > 0 || c.mix;
+  const users = curveUsers(ui.curve);
+  const tuned = TUNED_CURVE.test(ui.curve);
+  const pct = h("span", { class: "num" });
+  curveCards.push({ name: ui.curve, pct });
   const editor = h("div", { class: "panel" },
+    h("div", { class: "row", style: "margin:0 0 14px" },
+      h("button", { class: "small", onclick: () => { ui.curveOpen = false; render(); } }, "← All curves"),
+      h("span", { class: "hint", style: "margin:0 0 0 auto" }, "Asks for ", pct, " right now")),
     h("div", { class: "fields" },
       field("Name", h("input", { type: "text", value: ui.curve, onchange: (e) => renameCurve(ui.curve, e.target.value.trim()) })),
-      field("Follows", h("select", { onchange: (e) => { c.sensor = e.target.value; changed(); render(); } }, sensorOptions(c.sensor))),
-      field("Hysteresis °C", num(c.hysteresis, (v) => (c.hysteresis = v), { min: 0, max: 15 })),
+      mix ? field("Takes the", select([["max", "Highest of its curves"], ["min", "Lowest of its curves"], ["average", "Average of its curves"]], c.function, (v) => (c.function = v)))
+        : field("Follows", h("select", { onchange: (e) => { c.sensor = e.target.value; changed(); render(); } }, sensorOptions(c.sensor))),
+      mix ? null : field("Hysteresis °C", num(c.hysteresis, (v) => (c.hysteresis = v), { min: 0, max: 15 })),
       field("Speed up %/s", num(c.rampUpPerSecond, (v) => (c.rampUpPerSecond = v), { min: 1, max: 100 })),
       field("Slow down %/s", num(c.rampDownPerSecond, (v) => (c.rampDownPerSecond = v), { min: 1, max: 100 }))),
-    h("p", { class: "hint" }, "Drag a point to move it. Click empty space to add one. Double-click a point to remove it. The dashed line is the temperature right now."),
-    curveSvg(c),
+    mix ? h("div", {},
+        h("p", { class: "hint" }, "A mix curve has no line of its own. It asks each curve below what it wants and takes the highest, lowest or average."),
+        h("div", { class: "members", style: "max-width:420px" }, c.combine.map((m) => h("div", { class: "member" },
+          h("span", {}, m), h("span", { class: "num", style: "margin-left:auto;color:var(--muted)" }, (() => { const n = curveNow(m); return n ? `${fmt(n.t, 1)} °C → ${fmt(n.p)} %` : "no reading"; })()),
+          h("button", { class: "small", onclick: () => { ui.curve = m; render(); } }, "Edit"),
+          h("button", { class: "small danger", onclick: () => { c.combine.splice(c.combine.indexOf(m), 1); changed(); render(); } }, "✕")))),
+        (() => {
+          const free = Object.keys(draft.curves).filter((n) => n !== ui.curve && !draft.curves[n].combine?.length && !draft.curves[n].mix && !c.combine.includes(n));
+          return free.length ? h("select", { style: "margin-top:10px", onchange: (e) => { if (e.target.value) { c.combine.push(e.target.value); changed(); render(); } } },
+            h("option", { value: "" }, "+ Add a curve"), free.map((n) => h("option", { value: n }, n))) : null;
+        })())
+      : [h("p", { class: "hint" }, "Drag a point to move it. Click empty space to add one. Double-click a point to remove it. The dashed line is the temperature right now."), curveSvg(c)],
     h("div", { class: "row", style: "margin-top:14px" },
       h("span", { class: "hint", style: "margin:0" }, users.length ? `Used by ${users.join(", ")}` : "Not used by any fan yet."),
-      h("button", { class: "small", style: "margin-left:auto", disabled: !DEFAULT_CURVES.includes(ui.curve), title: DEFAULT_CURVES.includes(ui.curve) ? "Put this curve back to how Aircurve set it up" : "Only the curves Aircurve created have a default", onclick: () => resetCurves(ui.curve) }, "↺ Reset this curve"),
-      h("button", { class: "small danger", disabled: users.length > 0, title: users.length ? "Move fans to another curve first" : "", onclick: () => { delete draft.curves[ui.curve]; ui.curve = Object.keys(draft.curves)[0]; changed(); render(); } }, "Delete curve")));
-
-  mount(h("div", { class: "split" }, list, editor));
+      h("button", { class: "small", style: "margin-left:auto", disabled: !tuned, title: tuned ? "Put this curve back to the recommended one" : "Only the curves Aircurve created have a default", onclick: () => resetCurves(ui.curve) }, "↺ Reset this curve"),
+      h("button", { class: "small danger", disabled: users.length > 0, title: users.length ? "Move fans to another curve first" : "", onclick: () => { delete draft.curves[ui.curve]; ui.curveOpen = false; changed(); render(); } }, "Delete curve")));
+  mount(editor);
+  updateCurveCards();
 }
 
 function curveSvg(c) {
@@ -484,33 +596,49 @@ function drawNowMarker() {
     h("text", { x: Math.min(sx(tc) + 8, G.w - 120), y: G.h - G.b - 10 }, `${fmt(t, 1)}°C → ${fmt(p)}%`));
 }
 
-const DEFAULT_CURVES = ["Quiet", "Balanced", "Performance", "Pump", "Pump quiet"];
-// Copies the factory curves into the draft. Nothing reaches the fans until Save is pressed.
+const TUNED_CURVE = /^(Cooler|GPU|Case|Pump) (Silent|Balanced|Gaming)$/;
+// Copies the recommended curves (and, for a full reset, which fan uses which) into the draft.
+// Nothing reaches the fans until Save is pressed.
 async function resetCurves(only) {
   let defaults;
-  try { defaults = await api.get("defaults"); } catch { alertBar("Could not load the default curves."); return; }
+  try { defaults = await api.get("defaults"); } catch { alertBar("Could not load the recommended setup."); return; }
   const sensorOk = (id) => id in draft.mixes || hardware.sensors.some((x) => x.id === id);
   for (const [name, curve] of Object.entries(defaults.curves)) {
     if (only && name !== only) continue;
-    // Keep the sensor you chose if the default one doesn't exist in your setup any more.
-    if (!sensorOk(curve.sensor) && draft.curves[name]) curve.sensor = draft.curves[name].sensor;
+    // Keep the sensor you chose if the recommended one doesn't exist in your setup.
+    if (!curve.combine?.length && !sensorOk(curve.sensor)) { if (draft.curves[name]) curve.sensor = draft.curves[name].sensor; else continue; }
     draft.curves[name] = curve;
   }
+  if (!only) {
+    // Fans are matched by the header or port they are on, since you may have renamed them.
+    const mine = (theirs) => draft.fans.find((f) => f.control === defaults.fans.find((d) => d.name === theirs)?.control);
+    for (const d of defaults.fans) { const f = mine(d.name); if (f && draft.curves[d.curve]) f.curve = d.curve; }
+    for (const mode of ["Silent", "Balanced", "Gaming"]) {
+      const from = defaults.profiles[mode];
+      if (!from) continue;
+      draft.profiles[mode] ??= { fanCurves: {}, processes: [], priority: from.priority };
+      for (const [fan, curve] of Object.entries(from.fanCurves)) { const f = mine(fan); if (f && draft.curves[curve]) draft.profiles[mode].fanCurves[f.name] = curve; }
+    }
+  }
   changed(); render();
-  if (dirty()) renderSavebar(only ? `${only} is back to default. Save to apply it.` : "The built-in curves are back to default. Save to apply them.");
-  else { renderSavebar(only ? `${only} already is the default.` : "The built-in curves already are the defaults."); setTimeout(() => renderSavebar(), 2500); }
+  if (dirty()) renderSavebar(only ? `${only} is back to the recommended curve. Save to apply it.` : "The recommended curves and profiles are loaded. Save to apply them.");
+  else { renderSavebar(only ? `${only} already is the recommended curve.` : "This already is the recommended setup."); setTimeout(() => renderSavebar(), 2500); }
 }
-function addCurve() {
-  let n = "New curve", i = 2;
-  while (draft.curves[n]) n = `New curve ${i++}`;
+function addCurve(mix) {
+  const stem = mix ? "New mix curve" : "New curve";
+  let n = stem, i = 2;
+  while (draft.curves[n]) n = `${stem} ${i++}`;
   const sensor = Object.keys(draft.mixes)[0] || "";
-  draft.curves[n] = { sensor, points: [{ temperature: 35, percent: 30 }, { temperature: 60, percent: 50 }, { temperature: 80, percent: 100 }], hysteresis: 2, rampUpPerSecond: 25, rampDownPerSecond: 6 };
-  ui.curve = n; changed(); render();
+  draft.curves[n] = mix
+    ? { sensor: "", points: [], hysteresis: 2, rampUpPerSecond: 8, rampDownPerSecond: 3, combine: [], function: "max", mix: true }
+    : { sensor, points: [{ temperature: 35, percent: 30 }, { temperature: 60, percent: 50 }, { temperature: 80, percent: 100 }], hysteresis: 2, rampUpPerSecond: 25, rampDownPerSecond: 6, combine: [], function: "max", mix: false };
+  ui.curve = n; ui.curveOpen = !mix; changed(); render();
 }
 function renameCurve(from, to) {
   if (!renameKey(draft.curves, from, to)) { render(); return; }
   for (const f of draft.fans) if (f.curve === from) f.curve = to;
   for (const p of Object.values(draft.profiles)) for (const [k, v] of Object.entries(p.fanCurves)) if (v === from) p.fanCurves[k] = to;
+  for (const c of Object.values(draft.curves)) if (c.combine?.includes(from)) c.combine[c.combine.indexOf(from)] = to;
   ui.curve = to; changed(); render();
 }
 

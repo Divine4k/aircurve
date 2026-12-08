@@ -224,14 +224,82 @@ public class EngineTests
         hw.Open();
         var cfg = StarterConfig.Create(hw.Sensors, hw.Controls);
         Assert.Empty(ConfigValidator.Validate(cfg));
-        Assert.Equal("Pump", cfg.Fans.Single(f => f.Control.Contains("krakenx3")).Curve);
-        Assert.Equal("Balanced", cfg.Fans.Single(f => f.Name.StartsWith("Pump Fan")).Curve);
+        Assert.Equal("Pump Balanced", cfg.Fans.Single(f => f.Control.Contains("krakenx3")).Curve);
+        Assert.Equal("Case Balanced", cfg.Fans.Single(f => f.Name.StartsWith("Pump Fan")).Curve);
+        Assert.Equal("Cooler Balanced", cfg.Fans.Single(f => f.Name == "Lian Li port 1").Curve);
         Assert.Contains("Liquid", cfg.Mixes.Keys);
+        // Each mode has its own set of curves, and the case curves are mixes of two others.
+        foreach (var mode in StarterConfig.Modes)
+        {
+            Assert.Equal("Liquid", cfg.Curves[$"Cooler {mode}"].Sensor);
+            Assert.Equal([$"GPU {mode}", $"Cooler {mode}"], cfg.Curves[$"Case {mode}"].Combine);
+            Assert.Equal($"Pump {mode}", cfg.Profiles[mode].FanCurves[cfg.Fans.Single(f => f.Control.Contains("krakenx3")).Name]);
+        }
 
         // Survives a JSON round trip.
         var again = ConfigJson.Deserialize(ConfigJson.Serialize(cfg));
         Assert.Equal(cfg.Fans.Count, again.Fans.Count);
         Assert.Equal(LightMode.Temperature, again.Lighting[0].Mode);
+    }
+
+    [Fact]
+    public void An_older_config_gets_the_tuned_curves_once_and_keeps_its_own()
+    {
+        var hw = new SimulatedHardware();
+        hw.Open();
+        var cfg = StarterConfig.Create(hw.Sensors, hw.Controls);
+        cfg.Version = 2;
+        cfg.Curves["Mine"] = new FanCurve { Sensor = "CPU", Points = { new(40, 30) } };
+        cfg.Curves["Quiet"] = new FanCurve { Sensor = "CPU", Points = { new(40, 30) } };
+        cfg.Profiles["Night"] = new Profile { FanCurves = { [cfg.Fans[0].Name] = "Mine" } };
+        Assert.True(StarterConfig.Upgrade(cfg, hw.Sensors, hw.Controls));
+        Assert.Empty(ConfigValidator.Validate(cfg));
+        Assert.Contains("Mine", cfg.Curves.Keys);
+        Assert.DoesNotContain("Quiet", cfg.Curves.Keys);
+        Assert.Equal("Mine", cfg.Profiles["Night"].FanCurves[cfg.Fans[0].Name]);
+        Assert.False(StarterConfig.Upgrade(cfg, hw.Sensors, hw.Controls));
+    }
+
+    [Fact]
+    public void A_mix_curve_follows_whichever_of_its_curves_asks_for_more()
+    {
+        var (engine, hw, _, cfg) = Make();
+        cfg.Curves["cpu curve"] = new FanCurve { Sensor = "cpu", Points = { new(40, 30), new(80, 90) }, Hysteresis = 0 };
+        cfg.Curves["gpu curve"] = new FanCurve { Sensor = "gpu", Points = { new(40, 20), new(80, 100) }, Hysteresis = 0 };
+        cfg.Curves["mix"] = new FanCurve { Combine = { "cpu curve", "gpu curve" }, Function = MixMode.Max, RampUpPerSecond = 100, RampDownPerSecond = 100 };
+        cfg.Fans[0].Curve = "mix";
+        Assert.Empty(ConfigValidator.Validate(cfg));
+
+        hw.Values["cpu"] = 60; hw.Values["gpu"] = 40;     // cpu curve 60 %, gpu curve 20 %
+        engine.Tick(T0);
+        Assert.Equal(60, hw.Set["ctl"], 1);
+        Assert.Equal(60, engine.State!.Fans[0].Temperature);
+
+        hw.Values["cpu"] = 40; hw.Values["gpu"] = 80;     // cpu curve 30 %, gpu curve 100 %
+        engine.Tick(T0.AddSeconds(1));
+        Assert.Equal(100, hw.Set["ctl"], 1);
+        Assert.Equal(80, engine.State!.Fans[0].Temperature);
+
+        cfg.Curves["mix"].Function = MixMode.Min;
+        engine.Tick(T0.AddSeconds(2));
+        Assert.Equal(30, hw.Set["ctl"], 1);
+
+        // A missing reading in any of them is a problem, and problems mean full speed.
+        hw.Values["gpu"] = null;
+        engine.Tick(T0.AddSeconds(3));
+        Assert.Equal(100, hw.Set["ctl"], 1);
+        Assert.NotNull(engine.State!.Fans[0].Problem);
+    }
+
+    [Fact]
+    public void A_mix_curve_cannot_combine_missing_curves_or_other_mixes()
+    {
+        var cfg = Config();
+        cfg.Curves["mix"] = new FanCurve { Combine = { "c", "gone" } };
+        cfg.Curves["mix2"] = new FanCurve { Combine = { "mix" } };
+        var errors = ConfigValidator.Validate(cfg);
+        Assert.Contains(errors, e => e.Contains("'gone'"));
+        Assert.Contains(errors, e => e.Contains("is a mix curve"));
     }
 
     [Fact]

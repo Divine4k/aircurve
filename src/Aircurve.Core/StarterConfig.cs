@@ -20,48 +20,21 @@ public static class StarterConfig
         if (liquid != null) c.Mixes["Liquid"] = new() { Sources = { liquid.Id } };
         c.EmergencySensors = c.Mixes.Keys.Where(k => k is "CPU" or "GPU").ToList();
 
-        var caseSensor = c.Mixes.ContainsKey("CPU or GPU") ? "CPU or GPU" : temps.FirstOrDefault()?.Id ?? "";
-        var pumpSensor = liquid != null ? "Liquid" : caseSensor;
-
-        c.Curves["Quiet"] = Curve(caseSensor, (40, 20), (60, 30), (75, 55), (85, 100));
-        c.Curves["Balanced"] = Curve(caseSensor, (35, 25), (55, 40), (70, 70), (82, 100));
-        c.Curves["Performance"] = Curve(caseSensor, (35, 40), (55, 60), (68, 85), (78, 100));
-        c.Curves["Pump"] = liquid != null
-            ? Curve(pumpSensor, (28, 60), (34, 75), (38, 100))
-            : Curve(pumpSensor, (40, 60), (70, 80), (80, 100));
-        c.Curves["Pump quiet"] = liquid != null
-            ? Curve(pumpSensor, (30, 50), (36, 70), (40, 100))
-            : Curve(pumpSensor, (45, 50), (75, 75), (85, 100));
-        foreach (var cv in c.Curves.Values.Where(v => v.Sensor == pumpSensor && liquid != null))
-        {
-            // Coolant changes slowly; a small band stops the pump hunting.
-            cv.Hysteresis = 1;
-        }
+        if (c.Mixes.Count == 0 && temps.FirstOrDefault() is { } any) c.Mixes["Temperature"] = new() { Sources = { any.Id } };
 
         foreach (var ctl in controls)
         {
-            // Only a cooler's own pump counts. A motherboard "Pump Fan" header often runs radiator fans.
-            var isPump = ctl.HardwareType == "Cooler" && ctl.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
             c.Fans.Add(new FanConfig
             {
                 Name = UniqueName(c, ctl.HardwareType == "FanHub" ? $"Lian Li {ctl.Name.ToLowerInvariant()}" : ctl.Name, ctl.Hardware),
                 Control = ctl.Id,
                 RpmSensor = ctl.RpmSensorId,
-                Curve = isPump ? "Pump" : "Balanced",
                 // The Lian Li hub never lets its fans stop, so 0% is already a safe minimum there.
-                MinPercent = isPump ? 50 : ctl.HardwareType == "FanHub" ? 0 : 20,
+                MinPercent = IsPump(ctl) ? 50 : ctl.HardwareType == "FanHub" ? 0 : 20,
                 Enabled = !LeaveAlone(ctl, sensors),
             });
         }
-
-        Profile Make(string fans, string pumps, int priority = 0) => new()
-        {
-            Priority = priority,
-            FanCurves = c.Fans.ToDictionary(f => f.Name, f => f.Curve == "Pump" ? pumps : fans),
-        };
-        c.Profiles["Silent"] = Make("Quiet", "Pump quiet");
-        c.Profiles["Balanced"] = Make("Balanced", "Pump");
-        c.Profiles["Gaming"] = Make("Performance", "Pump", priority: 10);
+        ApplyTuned(c, controls);
         c.DefaultProfile = "Balanced";
 
         if (c.Mixes.ContainsKey("CPU or GPU"))
@@ -78,7 +51,84 @@ public static class StarterConfig
         return c;
     }
 
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
+
+    public static readonly string[] Modes = ["Silent", "Balanced", "Gaming"];
+
+    // Only a cooler's own pump counts. A motherboard "Pump Fan" header often runs radiator fans.
+    private static bool IsPump(ControlInfo ctl) =>
+        ctl.HardwareType == "Cooler" && ctl.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The recommended curves and the Silent, Balanced and Gaming profiles. Tuned on a liquid cooled
+    /// i5-13600K with an RTX 4070 Ti whose liquid sits in the low 40s when the PC is doing little:
+    /// - Cooler curves follow the liquid, which changes slowly, so the radiator fans never rev on a short spike.
+    /// - GPU curves follow the graphics card.
+    /// - Case curves are mix curves: whichever of the two asks for more wins.
+    /// - Pump curves keep the pump quiet until the liquid really warms up.
+    /// Curves with these names are replaced; anything else in the config is kept.
+    /// </summary>
+    public static void ApplyTuned(AircurveConfig c, IReadOnlyList<ControlInfo> controls)
+    {
+        var liquid = c.Mixes.ContainsKey("Liquid");
+        var cpu = c.Mixes.ContainsKey("CPU") ? "CPU" : c.Mixes.Keys.FirstOrDefault() ?? "";
+        var gpu = c.Mixes.ContainsKey("GPU");
+
+        (float, float)[][] cooler = liquid
+            ? [[(38, 20), (43, 30), (47, 50), (51, 100)], [(36, 30), (42, 42), (46, 65), (50, 100)], [(35, 45), (41, 60), (45, 85), (48, 100)]]
+            : [[(50, 20), (65, 35), (78, 60), (88, 100)], [(45, 30), (60, 45), (72, 70), (85, 100)], [(40, 45), (55, 60), (68, 85), (80, 100)]];
+        (float, float)[][] card = [[(50, 20), (62, 35), (72, 60), (82, 100)], [(45, 30), (58, 45), (68, 70), (78, 100)], [(40, 45), (55, 60), (65, 85), (73, 100)]];
+        (float, float)[][] pump = liquid
+            ? [[(40, 60), (46, 75), (50, 100)], [(38, 70), (44, 85), (48, 100)], [(35, 85), (42, 100)]]
+            : [[(50, 60), (75, 80), (85, 100)], [(45, 70), (70, 85), (80, 100)], [(40, 85), (65, 100)]];
+
+        for (var m = 0; m < Modes.Length; m++)
+        {
+            var mode = Modes[m];
+            var coolerCurve = Curve(liquid ? "Liquid" : cpu, cooler[m]);
+            // Liquid moves slowly, so gentle ramps cost nothing. A CPU reading jumps about, so there the
+            // ramp up is slow on purpose: a two second spike should not be heard.
+            (coolerCurve.Hysteresis, coolerCurve.RampUpPerSecond, coolerCurve.RampDownPerSecond) = liquid ? (1, 5, 2) : (4, m == 2 ? 10 : 4, 2);
+            c.Curves[$"Cooler {mode}"] = coolerCurve;
+            if (gpu)
+            {
+                var cardCurve = Curve("GPU", card[m]);
+                (cardCurve.Hysteresis, cardCurve.RampUpPerSecond, cardCurve.RampDownPerSecond) = (3, m == 2 ? 12 : 6, 3);
+                c.Curves[$"GPU {mode}"] = cardCurve;
+                c.Curves[$"Case {mode}"] = new FanCurve { Mix = true, Combine = { $"GPU {mode}", $"Cooler {mode}" }, Function = MixMode.Max, RampUpPerSecond = m == 2 ? 12 : 6, RampDownPerSecond = 3 };
+            }
+            else
+            {
+                c.Curves.Remove($"GPU {mode}");
+                c.Curves[$"Case {mode}"] = new FanCurve { Mix = true, Combine = { $"Cooler {mode}" }, Function = MixMode.Max, RampUpPerSecond = 6, RampDownPerSecond = 3 };
+            }
+            var pumpCurve = Curve(liquid ? "Liquid" : cpu, pump[m]);
+            (pumpCurve.Hysteresis, pumpCurve.RampUpPerSecond, pumpCurve.RampDownPerSecond) = (1, 10, 2);
+            c.Curves[$"Pump {mode}"] = pumpCurve;
+        }
+
+        // Which kind of curve each fan gets. The first hub port and the CPU fan header are taken to be the
+        // radiator; every other fan answers to both the cooler and the graphics card.
+        string Kind(FanConfig fan)
+        {
+            var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
+            if (ctl != null && IsPump(ctl)) return "Pump";
+            if (ctl is { HardwareType: "FanHub" } && ctl.Name.EndsWith(" 1")) return "Cooler";
+            if (ctl != null && ctl.Name.Equals("CPU Fan", StringComparison.OrdinalIgnoreCase)) return "Cooler";
+            return "Case";
+        }
+        foreach (var fan in c.Fans) fan.Curve = $"{Kind(fan)} Balanced";
+        foreach (var mode in Modes)
+        {
+            if (!c.Profiles.TryGetValue(mode, out var profile)) c.Profiles[mode] = profile = new Profile { Priority = mode == "Gaming" ? 10 : 0 };
+            foreach (var fan in c.Fans) profile.FanCurves[fan.Name] = $"{Kind(fan)} {mode}";
+        }
+        // The curves of earlier versions go once nothing uses them any more.
+        foreach (var old in new[] { "Quiet", "Balanced", "Performance", "Pump", "Pump quiet" })
+            if (c.Fans.All(f => f.Curve != old) && c.Profiles.Values.All(p => !p.FanCurves.ContainsValue(old))
+                && c.Curves.Values.All(v => !v.Combine.Contains(old))) c.Curves.Remove(old);
+        if (!c.Profiles.ContainsKey(c.DefaultProfile)) c.DefaultProfile = "Balanced";
+    }
 
     /// <summary>
     /// Fans Aircurve should list but not drive unless asked: the graphics card's own fans
@@ -96,11 +146,14 @@ public static class StarterConfig
     public static bool Upgrade(AircurveConfig c, IReadOnlyList<SensorInfo> sensors, IReadOnlyList<ControlInfo> controls)
     {
         if (c.Version >= CurrentVersion) return false;
-        foreach (var fan in c.Fans)
-        {
-            var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
-            if (ctl != null && LeaveAlone(ctl, sensors)) fan.Enabled = false;
-        }
+        if (c.Version < 2)
+            foreach (var fan in c.Fans)
+            {
+                var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
+                if (ctl != null && LeaveAlone(ctl, sensors)) fan.Enabled = false;
+            }
+        // Version 3 brought the tuned curves and profiles.
+        ApplyTuned(c, controls);
         c.Version = CurrentVersion;
         return true;
     }
@@ -112,7 +165,7 @@ public static class StarterConfig
         foreach (var ctl in controls.Where(x => x.HardwareType == "FanHub"))
         {
             if (c.Fans.Any(f => f.Control == ctl.Id)) continue;
-            var curve = c.Curves.ContainsKey("Balanced") ? "Balanced" : c.Curves.Keys.FirstOrDefault();
+            var curve = c.Curves.ContainsKey("Case Balanced") ? "Case Balanced" : c.Curves.ContainsKey("Balanced") ? "Balanced" : c.Curves.Keys.FirstOrDefault();
             if (curve == null) break;
             c.Fans.Add(new FanConfig
             {

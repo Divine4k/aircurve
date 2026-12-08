@@ -191,8 +191,8 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         if (manual)
         {
             target = Math.Clamp(fan.ManualPercent, 0, 100);
-            if (curve != null) temp = Resolve(cfg, curve.Sensor);
-            rt.HeldTemp = null;
+            if (curve != null) temp = Ask(cfg, curve, curveName, rt, remember: false).Temperature;
+            rt.Held.Clear();
         }
         else if (curve == null)
         {
@@ -201,18 +201,13 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         }
         else
         {
-            temp = Resolve(cfg, curve.Sensor);
-            if (temp is null)
-            {
-                problem = $"Sensor '{curve.Sensor}' has no reading";
-                target = 100;
-            }
+            var asked = Ask(cfg, curve, curveName, rt, remember: true);
+            temp = asked.Temperature;
+            if (asked.Percent is { } percent) target = percent;
             else
             {
-                // Hysteresis: speed up at once, slow down only after a real drop.
-                var t = temp.Value;
-                if (rt.HeldTemp is not { } held || t > held || t <= held - curve.Hysteresis) rt.HeldTemp = held = t;
-                target = curve.Evaluate(held);
+                problem = $"Sensor '{asked.Missing}' has no reading";
+                target = 100;
             }
         }
         if (_emergency) target = 100;
@@ -464,11 +459,43 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
         try { hardware.ReleaseControl(control); } catch { /* best effort on shutdown */ }
     }
 
+    /// <summary>
+    /// The speed a curve asks for right now. A mix curve asks each of its curves and combines the answers;
+    /// the temperature reported is that of the curve that decided the result.
+    /// </summary>
+    private (float? Percent, float? Temperature, string? Missing) Ask(AircurveConfig cfg, FanCurve curve, string name, FanRuntime rt, bool remember)
+    {
+        if (!curve.IsMix)
+        {
+            var temp = Resolve(cfg, curve.Sensor);
+            if (temp is not { } t) return (null, null, curve.Sensor);
+            // Hysteresis: speed up at once, slow down only after a real drop.
+            if (!rt.Held.TryGetValue(name, out var held) || t > held || t <= held - curve.Hysteresis) held = t;
+            if (remember) rt.Held[name] = held;
+            return (curve.Evaluate(held), t, null);
+        }
+        var answers = new List<(float Percent, float? Temperature)>();
+        foreach (var member in curve.Combine)
+        {
+            if (!cfg.Curves.TryGetValue(member, out var other) || other.IsMix) continue;
+            var a = Ask(cfg, other, member, rt, remember);
+            if (a.Percent is not { } p) return (null, null, a.Missing);
+            answers.Add((p, a.Temperature));
+        }
+        if (answers.Count == 0) return (null, null, name);
+        return curve.Function switch
+        {
+            MixMode.Min => answers.MinBy(a => a.Percent) is var low ? (low.Percent, low.Temperature, null) : default,
+            MixMode.Average => (answers.Average(a => a.Percent), answers.MaxBy(a => a.Percent).Temperature, null),
+            _ => answers.MaxBy(a => a.Percent) is var high ? (high.Percent, high.Temperature, null) : default,
+        };
+    }
+
     private sealed class FanRuntime
     {
+        public readonly Dictionary<string, float> Held = new(StringComparer.OrdinalIgnoreCase);
         public float Applied;
         public bool Initialized;
-        public float? HeldTemp;
         public DateTimeOffset SpinUpUntil;
         public float StallSeconds;
     }
