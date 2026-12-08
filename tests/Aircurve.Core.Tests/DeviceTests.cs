@@ -374,3 +374,88 @@ public class MsiGpuTests
     }
 }
 
+public class CorsairRamTests
+{
+    /// <summary>A memory bus with a Corsair stick at 0x19 and an unrelated chip at 0x50 that must never be written.</summary>
+    private sealed class FakeSmbus : ISmbus, IDisposable
+    {
+        public List<(byte Address, byte Command, byte[] Data)> Writes { get; } = new();
+        public bool Blocks = true;
+        public ushort Product = 0x0700;
+        private int _infoAt;
+        private byte[] Info()
+        {
+            var d = new byte[32];
+            d[0] = 0x1C; d[1] = 0x1B; d[2] = (byte)Product; d[3] = (byte)(Product >> 8); d[28] = 4;
+            return d;
+        }
+        public string? Unavailable => null;
+        public IDisposable Hold() => this;
+        public void Dispose() { }
+        public byte ReadByteData(byte address, byte command)
+        {
+            if (address != 0x19) throw new IOException("no answer");
+            return command switch
+            {
+                0x43 => 0x1B, 0x44 => 0x04,
+                0x40 => Info()[_infoAt++ % 32],
+                0x42 => CorsairRamLights.Crc8(Info()),
+                _ => 0,
+            };
+        }
+        public void WriteByteData(byte address, byte command, byte value) { if (command == 0x21) _infoAt = 0; Writes.Add((address, command, [value])); }
+        public void WriteWordData(byte address, byte command, ushort value) => Writes.Add((address, command, [(byte)value, (byte)(value >> 8)]));
+        public void WriteBlockData(byte address, byte command, ReadOnlySpan<byte> data)
+        {
+            if (!Blocks) throw new NotSupportedException();
+            Writes.Add((address, command, data.ToArray()));
+        }
+    }
+
+    [Fact]
+    public void Stick_is_found_by_reading_and_gets_one_block_per_frame()
+    {
+        var bus = new FakeSmbus();
+        var ram = new CorsairRamLights(bus, () => true);
+        var stick = ram.Discover().Single();
+        Assert.Equal("Corsair Vengeance RGB DDR5 stick 1", stick.Name);
+        Assert.Equal(10, stick.FrameLeds);
+        Assert.All(bus.Writes, w => Assert.Equal(0x19, w.Address));   // only the chip that identified itself
+
+        bus.Writes.Clear();
+        var leds = new Rgb[10];
+        leds[0] = new Rgb(1, 2, 3);
+        stick.SetLeds(leds);
+        var (address, command, data) = bus.Writes.Single();
+        Assert.Equal((0x19, 0x31, 32), (address, command, data.Length));
+        Assert.Equal(new byte[] { 10, 1, 2, 3 }, data[..4]);
+        Assert.Equal(CorsairRamLights.Crc8(data.AsSpan(0, 31)), data[31]);
+    }
+
+    [Fact]
+    public void Crc_matches_the_standard_crc8()
+    {
+        Assert.Equal(0xF4, CorsairRamLights.Crc8("123456789"u8));
+    }
+
+    [Fact]
+    public void Unknown_sticks_are_left_alone_and_word_writes_carry_the_same_bytes()
+    {
+        var unknown = new FakeSmbus { Product = 0x7777 };
+        var ram = new CorsairRamLights(unknown, () => true);
+        Assert.Empty(ram.Discover());
+        Assert.Contains("1B1C:7777", ram.Status);
+
+        var bus = new FakeSmbus { Blocks = false };
+        var stick = new CorsairRamLights(bus, () => true).Discover().Single();
+        bus.Writes.Clear();
+        stick.SetColor(new Rgb(0xAB, 0xCD, 0xEF));
+        // First group: bytes 0 and 1 as a word, byte 2 split over the two command bytes, bytes 3 and 4 as a word.
+        Assert.Equal(0x90 | 0x0D, bus.Writes[0].Command);
+        Assert.Equal(new byte[] { 10, 0xAB }, bus.Writes[0].Data);
+        Assert.Equal(0xA0 | 0x0C, bus.Writes[1].Command);
+        Assert.Equal(new byte[] { 0xEF, 0xAB }, bus.Writes[1].Data);
+        Assert.Equal(13, bus.Writes.Count);   // 32 bytes: six groups of five as two writes each, then the last two bytes
+    }
+}
+

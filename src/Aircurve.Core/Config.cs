@@ -44,6 +44,8 @@ public sealed class DeviceSettings
     public bool MsiLighting { get; set; }
     /// <summary>Lighting on an MSI GeForce card, through the NVIDIA driver. Nothing is saved to the card.</summary>
     public bool GpuLighting { get; set; } = true;
+    /// <summary>Lighting on Corsair RGB memory, over the motherboard's memory bus.</summary>
+    public bool RamLighting { get; set; } = true;
 }
 
 public sealed class LianLiSettings

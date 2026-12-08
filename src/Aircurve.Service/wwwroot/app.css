@@ -186,8 +186,8 @@ table.mon tr[data-mon]:hover td { background: var(--panel-2); }
 .rings { display: block; width: 100%; height: auto; margin: 4px 0 14px; }
 .ring-body { fill: #0a0c0d; stroke: var(--line); }
 .ring-hub { fill: var(--panel-2); }
-.ledbar { height: 14px; border-radius: 99px; overflow: hidden; margin: 4px 0 14px; background: var(--bg); }
-.ledbar i { display: block; height: 100%; }
+.ledbar { display: flex; height: 14px; max-width: 320px; border-radius: 99px; overflow: hidden; margin: 4px 0 14px; background: var(--bg); }
+.ledbar i { flex: 1; height: 100%; }
 
 /* Profiles */
 .pcard.running { border-color: var(--accent); }
