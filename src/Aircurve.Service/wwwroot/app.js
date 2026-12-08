@@ -755,7 +755,7 @@ function lightInfo(index) {
   if (!l) return "";
   if (l.onDevice) return "The fan hub plays this effect itself, which is what makes it smooth. It keeps its own time, so it can drift from other parts.";
   if (MOVING.has(l.mode)) return /lian li/i.test(l.device)
-    ? "The hub has no working version of this effect, so Aircurve sends it color by color. On these fans that looks steppy."
+    ? `Drawn by Aircurve (${l.sendMs} ms per update).`
     : "Drawn by Aircurve, in step with the other parts it draws.";
   return "";
 }
@@ -807,7 +807,7 @@ function renderLighting() {
 
   // Four ways of sending colors to the fan hub. The hub can't report what it showed, so the person judges.
   const fanTest = has("lian li") ? h("div", { class: "card" },
-    h("div", { class: "hint", style: "margin:0 0 12px" }, "Each test plays a rainbow moving around the fans for 6 seconds, sent a different way. Watch the fans and note which test looks smooth. Fan speeds hold still during a test, and your saved lighting comes back after."),
+    h("div", { class: "hint", style: "margin:0 0 12px" }, "Each test plays a rainbow moving around the fans for 6 seconds, from fastest (Test 1) to slowest (Test 4). Watch the fans and note which tests move smoothly. Fan speeds hold still during a test, and your saved lighting comes back after."),
     h("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [1, 2, 3, 4].map((n) =>
       h("button", { class: "small", disabled: fanTestBusy, onclick: async () => {
         fanTestBusy = true; fanTestResults[n] = "Running, watch the fans…"; render();

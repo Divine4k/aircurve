@@ -130,20 +130,24 @@ public class DeviceTests
     }
 
     [Fact]
-    public void Light_test_can_leave_out_the_show_packet_after_the_first_frame()
+    public void Every_frame_to_the_V2_hub_is_new_frame_then_colors_then_show()
     {
         var hid = new FakeHid();
         hid.Present.Add(new HidCandidate("v2", 0x0CF2, 0xA103, "LianLi-UNI FAN-SL V2", 353, 65, 0, [0xE0]));
         var cfg = new LianLiSettings { FansPerPort = [3, 0, 0, 1] };
         var hub = new LianLiUniHub(hid, () => cfg, sleep: _ => { });
         hub.Open();
+        var light = hub.Discover().First();
+        light.SetLeds(new Rgb[48]);
         hid.Written.Clear();
-        var result = hub.RunLightTest(2, seconds: 0.05);
-        Assert.True(result.Ok);
-        var colors = hid.Written.Count(w => w[1] is 0x30 or 0x33);
-        var shows = hid.Written.Count(w => w[1] is 0x10 or 0x13 && w[2] == 0x01);
-        Assert.True(colors > 4);
-        Assert.Equal(2, shows);     // one per fan group, on the first frame only
+        light.SetLeds(new Rgb[48]);
+        light.SetLeds(new Rgb[48]);
+        Assert.Equal(["E0-10-60-03", "E0-30", "E0-10-01", "E0-10-60-03", "E0-30", "E0-10-01"],
+            hid.Written.Select(w => BitConverter.ToString(w, 0, w[1] == 0x30 ? 2 : w[2] == 0x60 ? 4 : 3)));
+
+        hid.Written.Clear();
+        Assert.True(hub.RunLightTest(1, seconds: 0.05).Ok);
+        Assert.Equal(hid.Written.Count(w => w[1] is 0x30 or 0x33), hid.Written.Count(w => w[1] == 0x10 && w[2] == 0x60));
     }
 
     [Fact]

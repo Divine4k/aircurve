@@ -357,19 +357,20 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try
         {
             if (!_lightsReady) PrepareLights();
-            if (_model.Lights == LightKind.V2 && DateTimeOffset.UtcNow - _fanCountSent[port] > FanCountEvery)
+            if (_model.Lights == LightKind.V2)
             {
-                // The V2 hub needs to know how many fans the colors are for. Repeating it now and
-                // then (not on every frame) keeps animations fast and still recovers if the hub forgets.
+                // The V2 hub only takes a new set of colors after this "new frame" packet, which also says
+                // how many fans they are for. Sending it just now and then left the fans frozen on one
+                // frame in between (seen on a real hub), so it goes out before every frame.
                 var fans = Math.Clamp((leds.Length + LedsPerFan - 1) / LedsPerFan, 1, _model.MaxFans);
-                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: 2);
+                Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pauseMs: FramePauseMs);
                 _fanCountSent[port] = DateTimeOffset.UtcNow;
             }
             var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Send(ColorPacket(_model, port, leds), pauseMs: 1);
+            Send(ColorPacket(_model, port, leds), pauseMs: FramePauseMs);
             var t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             // Static color, full brightness.
-            Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: 1);
+            Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pauseMs: FramePauseMs);
             ColorWriteMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0, t1).TotalMilliseconds;
             CommitWriteMs = System.Diagnostics.Stopwatch.GetElapsedTime(t1).TotalMilliseconds;
         }
@@ -434,14 +435,16 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         }
     }
 
+    /// <summary>Pause after each packet of a frame. Three packets per fan group, so 2 ms keeps four groups near 25 frames a second.</summary>
+    private const int FramePauseMs = 2;
+
     public sealed record LightTestResult(bool Ok, string Message, double UpdatesPerSecond);
 
     /// <summary>
-    /// Plays a rainbow across the fans for a few seconds, sending colors one of four ways, and reports
-    /// how many full updates per second got out. The hub cannot say whether it showed them, so the
-    /// person watching the fans is the judge of which way looks smooth.
-    /// 1: as usual. 2: colors only, without the "show it" packet after each. 3: over the USB control
-    /// pipe. 4: both.
+    /// Plays a rainbow across the fans for a few seconds and reports how many full updates per second
+    /// got out. Every frame is the hub's full sequence (new frame, colors, show); the four tests differ
+    /// in the pause after each packet: 1 ms, 3 ms, 6 ms, 12 ms. The hub cannot say whether it showed
+    /// them, so the person watching the fans is the judge of which looks smooth.
     /// </summary>
     public LightTestResult RunLightTest(int variant, double seconds = 6)
     {
@@ -449,23 +452,14 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         {
             if (_dev == null) return new(false, "The fan hub is not connected.", 0);
             if (_model.Lights != LightKind.V2) return new(false, "This test is only for the SL V2 hub.", 0);
-            var skipShow = variant is 2 or 4;
-            var control = variant is 3 or 4;
+            var pause = variant switch { 1 => 1, 2 => 3, 3 => 6, _ => 12 };
             var cfg = settings();
             var ports = Enumerable.Range(0, Ports).Where(p => cfg.FansPerPort[p] > 0).ToList();
             if (ports.Count == 0) return new(false, "No fan groups are set up on the hub.", 0);
-            void Out(byte[] packet)
-            {
-                if (control) _dev!.WriteControl(packet); else _dev!.Write(packet);
-                _sleep(TimeSpan.FromMilliseconds(1));
-            }
             try
             {
                 PrepareLights();
                 _sleep(TimeSpan.FromMilliseconds(30));
-                foreach (var port in ports)
-                    Send([ReportId, 0x10, 0x60, (byte)((port << 4) + Math.Min(cfg.FansPerPort[port], _model.MaxFans))], pauseMs: 8);
-
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 var frames = 0;
                 while (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds < seconds)
@@ -473,20 +467,21 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
                     var t = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
                     foreach (var port in ports)
                     {
-                        var leds = new Rgb[Math.Min(cfg.FansPerPort[port], _model.MaxFans) * LedsPerFan];
+                        var fans = Math.Min(cfg.FansPerPort[port], _model.MaxFans);
+                        var leds = new Rgb[fans * LedsPerFan];
                         for (var i = 0; i < leds.Length; i++) leds[i] = LightEffects.Hue((double)i / leds.Length + t * 0.4);
-                        Out(ColorPacket(_model, port, leds));
-                        if (!skipShow || frames == 0) Out([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00]);
+                        Send([ReportId, 0x10, 0x60, (byte)((port << 4) + fans)], pause);
+                        Send(ColorPacket(_model, port, leds), pause);
+                        Send([ReportId, (byte)(0x10 + port), 0x01, 0x02, 0x00, 0x00], pause);
                     }
                     frames++;
                 }
                 var fps = frames / System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-                Array.Fill(_fanCountSent, DateTimeOffset.MinValue);
-                return new(true, $"{fps:0} updates per second were sent.", fps);
+                return new(true, $"{fps:0} updates per second were sent ({pause} ms between packets).", fps);
             }
             catch (Exception e)
             {
-                return new(false, $"The hub refused this way of sending ({e.Message}).", 0);
+                return new(false, $"The hub refused this ({e.Message}).", 0);
             }
         }
     }
