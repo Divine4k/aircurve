@@ -848,6 +848,7 @@ function renderLighting() {
           h("button", { class: own ? "on" : "", onclick: () => setOwn(true) }, "Own effect"))),
       ledPreview(d, () => effective(d)),
       h("div", { class: "hint", style: "margin:-6px 0 10px", "data-lightinfo": d.index }, lightInfo(d.index)),
+      isBoardFans(d) ? fanGroupList(d) : null,
       own ? effectEditor(own) : null);
   });
 
@@ -866,6 +867,13 @@ function renderLighting() {
     draft.lightingEnabled ? null : h("div", { class: "alert warn", style: "margin:0 0 16px" }, "Lighting is turned off in Settings, so nothing here is sent to the hardware."),
     h("h2", {}, "Effect"), all, fanRoute,
     hardware.lights.length ? h("h2", {}, "Your PC") : null,
+    hardware.lights.length ? h("div", { class: "card" },
+      h("div", { class: "head" }, h("strong", {}, "Background animation"), h("span", { class: "hint", style: "margin:0" }, "Pick one and your whole PC copies it: every light shows the color of the picture where it sits.")),
+      scenePicker(everything, (id) => {
+        if (!everything) { everything = newRule("*"); draft.lighting.push(everything); }
+        everything.mode = "scene"; everything.scene = id;
+        changed(); render();
+      })) : null,
     hardware.lights.length ? layoutCard(effective, () => everything) : null,
     h("h2", {}, "Parts"),
     cards.length ? h("div", { class: "devgrid" }, cards) : h("div", { class: "empty" }, "No lighting parts found yet. Aircurve keeps looking every few seconds."),

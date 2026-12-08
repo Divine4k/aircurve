@@ -461,6 +461,22 @@ public class SceneTests
     }
 
     [Fact]
+    public void Patterns_keep_their_detail_at_real_clock_times()
+    {
+        // The engine passes Unix seconds. Every row of the picture must still differ along X.
+        foreach (var id in new[] { "fire", "aurora", "lava", "plasma" })
+        {
+            var rule = new LightRule { Mode = LightMode.Scene, Scene = id, Speed = 60 };
+            var now = LightScenes.Canvas(rule, 1_796_700_000.25, 40, 26);
+            var early = LightScenes.Canvas(rule, 1_796_700_000.25 % 4096.0, 40, 26);
+            Assert.Equal(early, now);
+            var columns = Enumerable.Range(0, 40).Select(i => string.Join(",", Enumerable.Range(0, 26).Select(j => now[(j * 40 + i) * 3] + ":" + now[(j * 40 + i) * 3 + 1]))).Distinct().Count();
+            var rows = Enumerable.Range(0, 26).Select(j => string.Join(",", Enumerable.Range(0, 40).Select(i => now[(j * 40 + i) * 3] + ":" + now[(j * 40 + i) * 3 + 1]))).Distinct().Count();
+            Assert.True(columns > 10 && rows > 10, $"{id}: {columns} columns, {rows} rows");
+        }
+    }
+
+    [Fact]
     public void Lights_show_the_color_of_the_canvas_where_they_sit()
     {
         var rule = new LightRule { Mode = LightMode.Scene, Scene = "bands", Colors = ["#FF0000", "#0000FF"], Brightness = 100 };

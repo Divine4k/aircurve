@@ -17,10 +17,13 @@ public static class LightScenes
     /// <summary>How fast the pattern's clock runs: speed 0 is a slow drift, 100 is lively.</summary>
     public static double Rate(int speed) => 0.15 * Math.Pow(20, Math.Clamp(speed, 0, 100) / 100.0);
 
+    /// <summary>The engine passes Unix seconds; that is far too big for the noise maths, so the clock wraps about once an hour.</summary>
+    public static double Clock(double seconds) => seconds % 4096.0;
+
     public static void Render(LightRule rule, double seconds, ReadOnlySpan<Vec3> positions, Span<Rgb> leds)
     {
         var palette = Palette(rule);
-        var t = seconds * Rate(rule.Speed);
+        var t = Clock(seconds) * Rate(rule.Speed);
         var brightness = Math.Clamp(rule.Brightness, 0, 100) / 100.0;
         for (var i = 0; i < leds.Length; i++)
         {
@@ -33,7 +36,7 @@ public static class LightScenes
     public static byte[] Canvas(LightRule rule, double seconds, int width, int height)
     {
         var palette = Palette(rule);
-        var t = seconds * Rate(rule.Speed);
+        var t = Clock(seconds) * Rate(rule.Speed);
         var brightness = Math.Clamp(rule.Brightness, 0, 100) / 100.0;
         var data = new byte[width * height * 3];
         for (var j = 0; j < height; j++)

@@ -113,6 +113,79 @@ function sceneColor(c, x, y) {
   return [c.data[o], c.data[o + 1], c.data[o + 2]];
 }
 
+// A still picture of a pattern for the picker, drawn once from the service's canvas.
+const sceneThumbs = new Map();
+function sceneThumb(id) {
+  const el = h("canvas", { class: "thumb", width: 80, height: 52 });
+  const draw = (c) => {
+    const small = document.createElement("canvas");
+    small.width = c.w; small.height = c.h;
+    const img = small.getContext("2d").createImageData(c.w, c.h);
+    // The canvas has row 0 at the floor; a picture has it at the top.
+    for (let j = 0; j < c.h; j++) for (let i = 0; i < c.w; i++) {
+      const from = ((c.h - 1 - j) * c.w + i) * 3, to = (j * c.w + i) * 4;
+      img.data[to] = c.data[from]; img.data[to + 1] = c.data[from + 1]; img.data[to + 2] = c.data[from + 2]; img.data[to + 3] = 255;
+    }
+    small.getContext("2d").putImageData(img, 0, 0);
+    el.getContext("2d").drawImage(small, 0, 0, el.width, el.height);
+  };
+  if (sceneThumbs.has(id)) { const c = sceneThumbs.get(id); if (c.data) draw(c); else c.waiting.push(draw); return el; }
+  const entry = { waiting: [draw] };
+  sceneThumbs.set(id, entry);
+  api.send("POST", "scene/canvas", { scene: id, colors: [], speed: 50, brightness: 100, mode: "scene" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => { if (!j) { sceneThumbs.delete(id); return; } Object.assign(entry, { w: j.w, h: j.h, data: Uint8Array.from(atob(j.data), (ch) => ch.charCodeAt(0)) }); entry.waiting.forEach((d) => d(entry)); })
+    .catch(() => sceneThumbs.delete(id));
+  return el;
+}
+
+// The picker above the 3D view: click a pattern and the whole PC shows it.
+function scenePicker(current, choose) {
+  return h("div", { class: "scenes" }, SCENES.map(([id, label]) =>
+    h("button", { class: "scene" + (current?.mode === "scene" && current.scene === id ? " on" : ""), onclick: () => choose(id) }, sceneThumb(id), h("span", {}, label))));
+}
+
+// Where a group of fans can be mounted, so nobody has to work out facing and direction by hand.
+const FAN_MOUNTS = [
+  ["top", "On the top", { x: 0.5, y: 0.95, z: 0.5, facing: "y", along: "x" }],
+  ["bottom", "On the bottom", { x: 0.5, y: 0.06, z: 0.5, facing: "y", along: "x" }],
+  ["beside", "Beside the motherboard, facing the glass", { x: 0.9, y: 0.55, z: 0.2, facing: "z", along: "y" }],
+  ["front", "At the front or side, blowing sideways", { x: 0.94, y: 0.55, z: 0.5, facing: "x", along: "y" }],
+  ["rear", "At the rear", { x: 0.05, y: 0.75, z: 0.5, facing: "x", along: "y" }],
+];
+const fanMount = (part) => FAN_MOUNTS.find(([, , m]) => m.facing === part.facing && m.along === layoutRowAxis(part) && Math.abs(m.x - part.x) < 0.2 && Math.abs(m.y - part.y) < 0.2 && Math.abs(m.z - part.z) < 0.25)?.[0] ?? "custom";
+
+// Fan groups of a device, for the Parts list: each can be found, counted, added and removed there too.
+function fanGroupList(dev) {
+  const groups = layoutItems().filter((i) => i.dev === dev);
+  const show = (item) => { layoutKeep(item); view3d.selected = item.part; view3d.items = layoutItems(); layoutControls(); view3d.canvas?.scrollIntoView({ behavior: "smooth", block: "center" }); };
+  const ports = draft.devices.lianLi.fansPerPort.map((n, i) => (n > 0 ? i : -1)).filter((i) => i >= 0);
+  return h("div", { class: "groups" },
+    groups.map((item, g) => h("div", { class: "group" },
+      h("strong", {}, `Fan group ${g + 1}`),
+      h("span", { class: "hint", style: "margin:0" }, ports[g] !== undefined ? `hub port ${ports[g] + 1}` : ""),
+      h("label", { class: "hint", style: "margin:0 0 0 auto;display:flex;align-items:center;gap:6px" }, "Fans",
+        h("input", { type: "number", min: 1, max: 6, style: "width:56px", value: Math.ceil(item.leds / 16), onchange: (e) => {
+          layoutKeep(item);
+          item.part.count = Math.max(1, Math.min(6, Math.round(+e.target.value) || 1));
+          if (isBoardFans(dev) && ports[g] !== undefined) draft.devices.lianLi.fansPerPort[ports[g]] = item.part.count;
+          changed(); render();
+        } })),
+      h("select", { title: "Where this group is mounted", onchange: (e) => {
+        const mount = FAN_MOUNTS.find(([id]) => id === e.target.value);
+        if (mount) { layoutKeep(item); Object.assign(item.part, mount[2]); changed(); render(); }
+      } }, [...FAN_MOUNTS.map(([id, label]) => [id, label]), ["custom", "Placed by hand"]].map(([id, label]) => h("option", { value: id, selected: fanMount(item.part) === id, disabled: id === "custom" }, label))),
+      h("button", { class: "small", onclick: () => show(item) }, "Show in 3D"),
+      groups.length > 1 ? h("button", { class: "small danger", title: "Remove this group", onclick: () => { layoutKeep(item); draft.layout.splice(draft.layout.indexOf(item.part), 1); if (view3d.selected === item.part) view3d.selected = null; changed(); render(); } }, "✕") : null)),
+    h("button", { class: "small", onclick: () => {
+      const last = groups[groups.length - 1];
+      layoutKeep(last);
+      const used = groups.map((i) => fanMount(i.part)), free = FAN_MOUNTS.find(([id]) => !used.includes(id)) ?? FAN_MOUNTS[0];
+      draft.layout.splice(draft.layout.indexOf(last.part) + 1, 0, { device: dev.name, ...free[2], flip: false, count: 3 });
+      changed(); render();
+    } }, "+ Fan group"));
+}
+
 // The colors a device shows right now for a rule: one per LED.
 function layoutFrame(dev, rule, seconds) {
   const n = Math.max(1, dev?.frameLeds ?? 1);
@@ -326,7 +399,8 @@ function layoutControls() {
       h("button", { class: "small", style: "margin-left:auto", onclick: () => { view3d.selected = null; layoutControls(); } }, "Done")),
     h("div", { class: "fields" },
       slide("Left to right", "x"), slide("Height", "y"), slide("Depth (toward the glass)", "z"),
-      field(fans ? "Air blows" : "Lit side faces", pick([["z", fans ? "Toward or away from the glass" : "The glass side"], ["y", "Up or down"], ["x", "Left or right"]], part.facing, (v) => (part.facing = v))),
+      fans ? field("Mounted", pick([...FAN_MOUNTS.map(([id, label]) => [id, label]), ["custom", "Placed by hand"]], fanMount(part), (v) => { const m = FAN_MOUNTS.find(([id]) => id === v); if (m) Object.assign(part, m[2]); })) : null,
+      field(fans ? "Fans face" : "Lit side faces", pick([["z", "You (the glass side)"], ["y", "Up or down"], ["x", "Left or right"]], part.facing, (v) => (part.facing = v))),
       rows ? field(fans ? "Row of fans runs" : "Long side runs", pick([["x", "Left to right"], ["y", "Up and down"], ["z", "Front to back"]].filter(([v]) => v !== part.facing), layoutRowAxis(part), (v) => (part.along = v))) : null,
       rows ? field("Starts at the other end", h("input", { type: "checkbox", checked: part.flip, onchange: (e) => set(() => (part.flip = e.target.checked)) })) : null,
       fans ? field("Fans in this group", h("input", { type: "number", min: 1, max: 6, value: Math.ceil(item.leds / 16), onchange: (e) => set(() => {
