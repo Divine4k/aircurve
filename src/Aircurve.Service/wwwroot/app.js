@@ -23,7 +23,7 @@ function h(tag, attrs, ...kids) {
     else if (k === "checked") el.checked = !!v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
   return el;
 }
 const $ = (id) => document.getElementById(id);
@@ -37,11 +37,11 @@ let saved = null;           // config as the service has it
 let draft = null;           // config being edited
 let tab = location.hash.slice(1) || "overview";
 const trend = {};           // mix name -> recent values
-const ui = { curve: null, dragging: null };
+const ui = { curve: null, dragging: null, filter: "", closed: new Set(), monitorKey: "" };
 
 const TABS = [
-  ["overview", "Overview"], ["curves", "Curves"], ["fans", "Fans"],
-  ["lighting", "Lighting"], ["profiles", "Profiles"], ["sensors", "Sensors"], ["settings", "Settings"],
+  ["overview", "Overview"], ["monitor", "Monitor"], ["curves", "Curves"], ["fans", "Fans"],
+  ["lighting", "Lighting"], ["profiles", "Profiles"], ["mixes", "Mixes"], ["settings", "Settings"],
 ];
 
 const dirty = () => JSON.stringify(draft) !== JSON.stringify(saved);
@@ -141,7 +141,7 @@ function renderOverview() {
     : h("div", { class: "empty" }, "No fans configured. Add them on the Fans tab.");
 
   const lights = !state.lightingConnected
-    ? h("div", { class: "empty" }, "OpenRGB isn't connected. Start OpenRGB and turn on its SDK server.")
+    ? h("div", { class: "empty" }, saved?.lightingEnabled === false ? "Lighting is turned off in Settings." : "No lighting devices found yet. Close L-Connect and NZXT CAM if they are open.")
     : state.lights.length
       ? h("div", { class: "lights" }, state.lights.map((l) =>
         h("div", { class: "light" },
@@ -163,10 +163,7 @@ function updateLive() {
     const f = state.fans.find((x) => x.name === el.dataset.fanlive);
     el.textContent = f ? `${fmt(f.applied)}% · ${f.rpm === null ? "no rpm" : fmt(f.rpm) + " rpm"}` : "not running";
   }
-  if (tab === "sensors") for (const el of document.querySelectorAll("[data-sensor]")) {
-    const s = state.sensors.find((x) => x.id === el.dataset.sensor);
-    el.textContent = s ? fmt(s.value, 1) : "–";
-  }
+  if (tab === "monitor") updateMonitor();
 }
 
 // ---------- shared pickers ----------
@@ -453,9 +450,9 @@ function rulesSection(rules) {
 function renderLighting() {
   const devs = hardware.lights.length
     ? h("div", { class: "row" }, hardware.lights.map((d) => h("span", { class: "tag" }, `${d.name} · ${d.ledCount} LEDs`)))
-    : h("div", { class: "empty" }, "No devices. Start OpenRGB, turn on its SDK server (Settings → SDK Server → Start Server), then reload this page.");
+    : h("div", { class: "empty" }, "No lighting devices found yet. Aircurve looks for the Lian Li hub and the Kraken every few seconds. L-Connect and NZXT CAM must be closed.");
   mount(
-    h("h2", {}, "Devices from OpenRGB"), devs,
+    h("h2", {}, "Devices"), devs,
     h("h2", {}, "Rules"),
     h("p", { class: "hint" }, "For each device the first rule that matches wins. Put specific devices above “All devices”. A profile can replace these rules on the Profiles tab."),
     rulesSection(draft.lighting));
@@ -490,29 +487,89 @@ function renderProfiles() {
 }
 
 // ---------- sensors & mixes ----------
-function renderSensors() {
+function renderMixes() {
   const temps = hardware.sensors.filter((s) => s.kind === "temperature");
   const mixCards = Object.entries(draft.mixes).map(([name, m]) => h("div", { class: "card" },
     h("div", { class: "head" },
       h("input", { type: "text", value: name, onchange: (e) => renameMix(name, e.target.value.trim()) }),
       select([["max", "Hottest of"], ["average", "Average of"], ["min", "Coolest of"]], m.mode, (v) => (m.mode = v)),
+      h("span", { class: "num", style: "color:var(--muted)" }, state && name in state.mixes ? `${fmt(state.mixes[name], 1)} °C` : ""),
       h("button", { class: "small danger", style: "margin-left:auto", onclick: () => { delete draft.mixes[name]; changed(); render(); } }, "Delete")),
     h("div", { class: "row" }, temps.map((s) => h("label", { class: "row tag" },
       h("input", { type: "checkbox", checked: m.sources.includes(s.id), onchange: (e) => { m.sources = e.target.checked ? [...m.sources, s.id] : m.sources.filter((x) => x !== s.id); changed(); } }),
       `${s.hardware} · ${s.name}`)))));
-  const kinds = { temperature: "°C", fanRpm: "rpm", control: "%", load: "%" };
   mount(
     h("h2", {}, "Mixes"),
-    h("p", { class: "hint" }, "A mix combines sensors into one value that curves and lighting can follow. If any sensor in a mix stops reporting, fans using it go to 100%."),
+    h("p", { class: "hint" }, "A mix combines temperature sensors into one value that curves and lighting can follow. If any sensor in a mix stops reporting, fans using it go to 100%."),
     mixCards,
-    h("button", { class: "ghost", onclick: () => { let n = "New mix", i = 2; while (draft.mixes[n]) n = `New mix ${i++}`; draft.mixes[n] = { sources: [], mode: "max" }; changed(); render(); } }, "+ Add mix"),
-    h("h2", {}, "Everything Aircurve can see"),
-    h("div", { class: "panel", style: "overflow-x:auto" }, h("table", { class: "t" },
-      h("thead", {}, h("tr", {}, ["Hardware", "Sensor", "Value", "Id"].map((x) => h("th", {}, x)))),
-      h("tbody", {}, hardware.sensors.map((s) => h("tr", {},
-        h("td", {}, s.hardware), h("td", {}, s.name),
-        h("td", { class: "num", style: "white-space:nowrap" }, h("span", { "data-sensor": s.id }, fmt(s.value, 1)), " ", kinds[s.kind] ?? ""),
-        h("td", { class: "num hint", style: "margin:0;font-size:11px" }, s.id)))))));
+    h("button", { class: "ghost", onclick: () => { let n = "New mix", i = 2; while (draft.mixes[n]) n = `New mix ${i++}`; draft.mixes[n] = { sources: [], mode: "max" }; changed(); render(); } }, "+ Add mix"));
+}
+
+// ---------- monitor (every reading, with lowest and highest seen) ----------
+const KIND_ORDER = ["temperature", "fanRpm", "control", "load", "power", "voltage", "current", "clock", "data"];
+const KIND_LABEL = { temperature: "Temperatures", fanRpm: "Fans", control: "Fan control", load: "Load", power: "Power", voltage: "Voltages", current: "Currents", clock: "Clocks", data: "Data" };
+const DIGITS = { temperature: 1, fanRpm: 0, control: 0, load: 1, power: 1, voltage: 3, current: 2, clock: 0, data: 1 };
+const cell = (s, v) => (v === null || v === undefined ? "–" : `${fmt(v, DIGITS[s.kind] ?? 1)} ${s.unit}`);
+
+function renderMonitor() {
+  if (!state) return;
+  const q = ui.filter.trim().toLowerCase();
+  const shown = state.sensors.filter((s) => !q || `${s.hardware} ${s.name} ${KIND_LABEL[s.kind] ?? ""}`.toLowerCase().includes(q));
+  ui.monitorKey = shown.map((s) => s.id).join("|") + "#" + [...ui.closed].join("|");
+  const groups = new Map();
+  for (const s of shown) {
+    if (!groups.has(s.hardware)) groups.set(s.hardware, []);
+    groups.get(s.hardware).push(s);
+  }
+  const cards = [...groups].map(([hw, list]) => {
+    const open = !ui.closed.has(hw);
+    const hottest = Math.max(...list.filter((s) => s.kind === "temperature" && s.value !== null).map((s) => s.value), -Infinity);
+    const body = open ? h("table", { class: "t mon" },
+      KIND_ORDER.filter((k) => list.some((s) => s.kind === k)).map((k) => [
+        h("tr", { class: "kind" }, h("th", {}, KIND_LABEL[k]), h("th", {}, "Now"), h("th", {}, "Lowest"), h("th", {}, "Highest")),
+        list.filter((s) => s.kind === k).map((s) => h("tr", { "data-mon": s.id, title: s.id },
+          h("td", {}, s.name),
+          h("td", { class: "num now", style: s.kind === "temperature" ? `color:${heat(s.value)}` : null }, cell(s, s.value)),
+          h("td", { class: "num lo" }, cell(s, s.min)),
+          h("td", { class: "num hi" }, cell(s, s.max)))),
+      ])) : null;
+    return h("div", { class: "card mon-card" },
+      h("button", { class: "mon-head", "aria-expanded": String(open), onclick: () => { open ? ui.closed.add(hw) : ui.closed.delete(hw); renderMonitor(); } },
+        h("span", { class: "chev" }, open ? "▾" : "▸"),
+        h("strong", {}, hw),
+        h("span", { class: "tag" }, `${list.length} readings`),
+        Number.isFinite(hottest) ? h("span", { class: "num", "data-hot": hw, style: `margin-left:auto;color:${heat(hottest)}` }, `${fmt(hottest)} °C`) : null),
+      body);
+  });
+  const search = h("input", { type: "search", id: "monFilter", placeholder: "Filter, e.g. gpu or voltage", value: ui.filter, style: "width:260px",
+    oninput: (e) => { ui.filter = e.target.value; renderMonitor(); const f = $("monFilter"); f.focus(); f.setSelectionRange(f.value.length, f.value.length); } });
+  mount(
+    h("div", { class: "row", style: "margin-bottom:16px" },
+      h("h2", { style: "margin:0" }, "Everything in this PC"),
+      h("span", { class: "hint", style: "margin:0" }, `${shown.length} readings`),
+      h("span", { style: "margin-left:auto" }), search,
+      h("button", { class: "ghost", title: "Start the lowest and highest values again from now", onclick: () => api.send("POST", "monitor/reset").then(poll) }, "Reset lowest/highest")),
+    cards.length ? h("div", { class: "mon-grid" }, cards) : h("div", { class: "empty" }, "Nothing matches that filter."));
+}
+function updateMonitor() {
+  const q = ui.filter.trim().toLowerCase();
+  const shown = state.sensors.filter((s) => !q || `${s.hardware} ${s.name} ${KIND_LABEL[s.kind] ?? ""}`.toLowerCase().includes(q));
+  // A sensor appeared or went away: draw the page again. Otherwise only change the numbers.
+  if (shown.map((s) => s.id).join("|") + "#" + [...ui.closed].join("|") !== ui.monitorKey) { renderMonitor(); return; }
+  const byId = new Map(shown.map((s) => [s.id, s]));
+  for (const row of document.querySelectorAll("[data-mon]")) {
+    const s = byId.get(row.dataset.mon);
+    if (!s) continue;
+    const now = row.querySelector(".now");
+    now.textContent = cell(s, s.value);
+    if (s.kind === "temperature") now.style.color = heat(s.value);
+    row.querySelector(".lo").textContent = cell(s, s.min);
+    row.querySelector(".hi").textContent = cell(s, s.max);
+  }
+  for (const el of document.querySelectorAll("[data-hot]")) {
+    const t = Math.max(...shown.filter((s) => s.hardware === el.dataset.hot && s.kind === "temperature" && s.value !== null).map((s) => s.value), -Infinity);
+    if (Number.isFinite(t)) { el.textContent = `${fmt(t)} °C`; el.style.color = heat(t); }
+  }
 }
 function renameMix(from, to) {
   if (!renameKey(draft.mixes, from, to)) { render(); return; }
@@ -525,6 +582,7 @@ function renameMix(from, to) {
 
 // ---------- settings ----------
 function renderSettings() {
+  const ll = draft.devices.lianLi;
   const raw = h("textarea", { spellcheck: "false" }, JSON.stringify(draft, null, 2));
   mount(
     h("h2", {}, "Safety"),
@@ -535,17 +593,48 @@ function renderSettings() {
       h("p", { class: "hint" }, "When any of these reach the emergency temperature, every fan goes to 100% until they are 5°C below it."),
       h("div", { class: "row" }, Object.keys(draft.mixes).map((m) => h("label", { class: "row tag" },
         h("input", { type: "checkbox", checked: draft.emergencySensors.includes(m), onchange: (e) => { draft.emergencySensors = e.target.checked ? [...draft.emergencySensors, m] : draft.emergencySensors.filter((x) => x !== m); changed(); } }), m)))),
-    h("h2", {}, "OpenRGB"),
+    h("h2", {}, "Lian Li UNI HUB"),
+    h("div", { class: "panel" },
+      h("p", { class: "hint" }, "Aircurve talks to the hub over USB. Set how many fans are chained on each port (0 for an empty port). A port set to follow the motherboard takes its speed from the hub's motherboard cable, not from Aircurve."),
+      h("label", { class: "row", style: "margin-bottom:14px" },
+        h("input", { type: "checkbox", checked: ll.enabled, onchange: (e) => { ll.enabled = e.target.checked; changed(); } }), "Control the hub from Aircurve"),
+      h("table", { class: "t", style: "max-width:520px" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Port"), h("th", {}, "Fans on it"), h("th", {}, "Follows motherboard"))),
+        h("tbody", {}, [0, 1, 2, 3].map((p) => h("tr", {},
+          h("td", {}, `Port ${p + 1}`),
+          h("td", {}, num(ll.fansPerPort[p], (v) => (ll.fansPerPort[p] = Math.max(0, Math.min(4, Math.round(v)))), { min: 0, max: 4, step: 1 })),
+          h("td", {}, h("input", { type: "checkbox", checked: ll.followMotherboard[p], onchange: (e) => { ll.followMotherboard[p] = e.target.checked; changed(); } }))))))),
+    h("h2", {}, "Lighting"),
     h("div", { class: "panel" }, h("div", { class: "fields" },
-      field("Enabled", h("input", { type: "checkbox", checked: draft.openRgb.enabled, onchange: (e) => { draft.openRgb.enabled = e.target.checked; changed(); } })),
-      field("Host", text(draft.openRgb.host, (v) => (draft.openRgb.host = v))),
-      field("Port", num(draft.openRgb.port, (v) => (draft.openRgb.port = v))))),
+      field("Lighting on", h("input", { type: "checkbox", checked: draft.lightingEnabled, onchange: (e) => { draft.lightingEnabled = e.target.checked; changed(); } })),
+      field("NZXT Kraken ring and logo", h("input", { type: "checkbox", checked: draft.devices.krakenLighting, onchange: (e) => { draft.devices.krakenLighting = e.target.checked; changed(); } })),
+      field("MSI motherboard LEDs and RGB headers", h("input", { type: "checkbox", checked: draft.devices.msiLighting, onchange: (e) => { draft.devices.msiLighting = e.target.checked; changed(); } }))),
+      h("p", { class: "hint", style: "margin-bottom:0" }, "MSI lighting is off to start with because it writes to the motherboard's lighting chip. Aircurve only changes colors and never saves them to the board, so a restart brings back what was there.")),
+    h("h2", {}, "USB devices Aircurve found"),
+    h("div", { class: "panel", id: "usbPanel" }, h("span", { class: "hint" }, "Looking…")),
     h("h2", {}, "Config file"),
     h("p", { class: "hint" }, "The whole config as JSON, for copying or bulk edits."),
     raw,
     h("div", { class: "row", style: "margin-top:10px" },
       h("button", { class: "ghost", onclick: () => { try { draft = JSON.parse(raw.value); changed(); alertBar("Loaded into the editor. Save to apply."); } catch (e) { alertBar("That isn't valid JSON: " + e.message); } } }, "Use this JSON"),
       h("button", { class: "ghost", onclick: () => { const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" })), download: "aircurve-config.json" }); a.click(); } }, "Download")));
+  loadUsb();
+}
+
+async function loadUsb() {
+  const panel = $("usbPanel");
+  if (!panel) return;
+  try {
+    const list = await api.get("devices");
+    panel.replaceChildren(h("table", { class: "t" },
+      h("thead", {}, h("tr", {}, ["Driver", "Device", "Product id", "Report sizes (out / in / feature)", "Report ids"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, list.map((d) => d.found.length
+        ? d.found.map((f) => h("tr", {}, h("td", {}, d.driver), h("td", {}, f.product),
+          h("td", { class: "num" }, f.productId.toString(16).toUpperCase().padStart(4, "0")),
+          h("td", { class: "num" }, `${f.maxOutputLength} / ${f.maxInputLength} / ${f.maxFeatureLength}`),
+          h("td", { class: "num" }, f.reportIds.map((x) => x.toString(16).toUpperCase()).join(" ") || "–")))
+        : h("tr", {}, h("td", {}, d.driver), h("td", { colspan: 4, style: "color:var(--muted)" }, "Not found"))))));
+  } catch { panel.replaceChildren(h("span", { class: "hint" }, "Could not list USB devices.")); }
 }
 
 // ---------- save bar ----------
@@ -572,7 +661,7 @@ window.addEventListener("beforeunload", (e) => { if (draft && dirty()) e.prevent
 // ---------- boot ----------
 function render() {
   if (!draft) return;
-  ({ overview: renderOverview, curves: renderCurves, fans: renderFans, lighting: renderLighting, profiles: renderProfiles, sensors: renderSensors, settings: renderSettings }[tab] ?? renderOverview)();
+  ({ overview: renderOverview, curves: renderCurves, fans: renderFans, lighting: renderLighting, profiles: renderProfiles, monitor: renderMonitor, mixes: renderMixes, settings: renderSettings }[tab] ?? renderOverview)();
   renderSavebar();
 }
 window.addEventListener("hashchange", () => { const t = location.hash.slice(1); if (t && t !== tab) go(t); });

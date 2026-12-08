@@ -19,7 +19,26 @@ public sealed class AircurveConfig
     public List<LightRule> Lighting { get; set; } = new();
     public Dictionary<string, Profile> Profiles { get; set; } = new();
     public string DefaultProfile { get; set; } = "";
-    public OpenRgbConfig OpenRgb { get; set; } = new();
+    public bool LightingEnabled { get; set; } = true;
+    public DeviceSettings Devices { get; set; } = new();
+}
+
+/// <summary>Settings for Aircurve's own USB drivers.</summary>
+public sealed class DeviceSettings
+{
+    public LianLiSettings LianLi { get; set; } = new();
+    public bool KrakenLighting { get; set; } = true;
+    /// <summary>MSI Mystic Light writes to the board's lighting chip. Off until turned on.</summary>
+    public bool MsiLighting { get; set; }
+}
+
+public sealed class LianLiSettings
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>How many fans are chained on each of the hub's 4 ports (0-4).</summary>
+    public int[] FansPerPort { get; set; } = [4, 4, 4, 4];
+    /// <summary>Ports that follow the motherboard's fan header instead of Aircurve.</summary>
+    public bool[] FollowMotherboard { get; set; } = [false, false, false, false];
 }
 
 public sealed class SensorMix
@@ -102,13 +121,6 @@ public sealed class LightRule
 
 public sealed record ColorStop(float Temperature, string Color);
 
-public sealed class OpenRgbConfig
-{
-    public bool Enabled { get; set; } = true;
-    public string Host { get; set; } = "127.0.0.1";
-    public int Port { get; set; } = 6742;
-}
-
 public static class ConfigJson
 {
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
@@ -152,6 +164,9 @@ public static class ConfigValidator
                 if (!fanNames.Contains(fan)) errors.Add($"Profile '{pname}' names missing fan '{fan}'.");
                 if (!c.Curves.ContainsKey(curve)) errors.Add($"Profile '{pname}' uses missing curve '{curve}'.");
             }
+        if (c.Devices.LianLi.FansPerPort.Length != 4 || c.Devices.LianLi.FansPerPort.Any(n => n is < 0 or > 4))
+            errors.Add("Lian Li fansPerPort needs 4 numbers from 0 to 4.");
+        if (c.Devices.LianLi.FollowMotherboard.Length != 4) errors.Add("Lian Li followMotherboard needs 4 values.");
         if (c.DefaultProfile != "" && !c.Profiles.ContainsKey(c.DefaultProfile))
             errors.Add($"Default profile '{c.DefaultProfile}' does not exist.");
         foreach (var rule in c.Lighting.Concat(c.Profiles.Values.SelectMany(p => p.Lighting ?? new())))

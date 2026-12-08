@@ -1,0 +1,246 @@
+using Aircurve.Core;
+using Aircurve.Core.Devices;
+using Xunit;
+
+namespace Aircurve.Core.Tests;
+
+internal sealed class FakeHid : IHidBus, IHidDevice
+{
+    public List<HidCandidate> Present { get; } = new();
+    public List<byte[]> Written { get; } = new();
+    public List<byte[]> Features { get; } = new();
+    public byte[] InputReport { get; set; } = new byte[65];
+    public byte[] FeatureReport { get; set; } = [];
+    public bool Fail { get; set; }
+    public int Opens { get; private set; }
+
+    public IReadOnlyList<HidCandidate> Find(int vid, IReadOnlyCollection<int> pids) =>
+        Present.Where(c => c.VendorId == vid && pids.Contains(c.ProductId)).ToList();
+    public IHidDevice Open(HidCandidate c) { Opens++; return this; }
+    public void Write(ReadOnlySpan<byte> report) { if (Fail) throw new IOException("unplugged"); Written.Add(report.ToArray()); }
+    public byte[] GetInputReport(byte id) { if (Fail) throw new IOException("unplugged"); return InputReport; }
+    public byte[] GetFeature(byte id, int length) => FeatureReport;
+    public void SetFeature(ReadOnlySpan<byte> report) => Features.Add(report.ToArray());
+    public void Dispose() { }
+}
+
+public class DeviceTests
+{
+    private static (LianLiUniHub hub, FakeHid hid, LianLiSettings cfg) Hub()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(new HidCandidate("other", 0x0CF2, 0xA100, "LianLi-UNI FAN-SL-v1.8", 8, 8, 0, [0x01]));
+        hid.Present.Add(new HidCandidate("right", 0x0CF2, 0xA100, "LianLi-UNI FAN-SL-v1.8", 353, 65, 0, [0xE0]));
+        var cfg = new LianLiSettings { FansPerPort = [3, 3, 1, 0] };
+        var hub = new LianLiUniHub(hid, () => cfg, sleep: _ => { });
+        hub.Open();
+        return (hub, hid, cfg);
+    }
+
+    [Fact]
+    public void Hub_takes_over_used_ports_and_leaves_empty_ones_to_the_motherboard()
+    {
+        var (hub, hid, _) = Hub();
+        Assert.True(hub.IsOpen);
+        Assert.Equal(
+            new[] { "E0-10-31-10", "E0-10-31-20", "E0-10-31-40", "E0-10-31-88" },
+            hid.Written.Select(w => BitConverter.ToString(w)));
+        Assert.Equal(3, hub.Controls.Count);
+        Assert.Equal("/lianli/unihub/0/fan/1", hub.Controls[1].RpmSensorId);
+    }
+
+    [Fact]
+    public void Hub_speed_bytes_cover_800_to_1900_rpm()
+    {
+        Assert.Equal(42, LianLiUniHub.SpeedByte(0));
+        Assert.Equal(71, LianLiUniHub.SpeedByte(50));
+        Assert.Equal(100, LianLiUniHub.SpeedByte(100));
+    }
+
+    [Fact]
+    public void Hub_sets_speed_per_port_and_skips_repeats()
+    {
+        var (hub, hid, _) = Hub();
+        hid.Written.Clear();
+        hub.SetControl("/lianli/unihub/0/control/1", 50);
+        hub.SetControl("/lianli/unihub/0/control/1", 50.4f);
+        Assert.Equal("E0-21-00-47", BitConverter.ToString(Assert.Single(hid.Written)));
+        Assert.Equal(50, hub.Read("/lianli/unihub/0/control/1"));
+    }
+
+    [Fact]
+    public void Hub_reads_rpm_for_all_ports_from_one_report()
+    {
+        var (hub, hid, _) = Hub();
+        hid.InputReport = new byte[65];
+        new byte[] { 0xE0, 0x03, 0x84, 0x04, 0xB0, 0x07, 0x6C, 0x00, 0x00 }.CopyTo(hid.InputReport, 0);
+        hub.Update();
+        Assert.Equal(900, hub.Read("/lianli/unihub/0/fan/0"));
+        Assert.Equal(1200, hub.Read("/lianli/unihub/0/fan/1"));
+        Assert.Equal(1900, hub.Read("/lianli/unihub/0/fan/2"));
+        Assert.Equal(6, hub.Sensors.Count);   // rpm + control for 3 ports; port 4 is empty
+    }
+
+    [Fact]
+    public void Hub_release_sets_a_safe_fixed_speed()
+    {
+        var (hub, hid, _) = Hub();
+        hub.SetControl("/lianli/unihub/0/control/0", 10);
+        hid.Written.Clear();
+        hub.ReleaseControl("/lianli/unihub/0/control/0");
+        Assert.Equal(new byte[] { 0xE0, 0x20, 0x00, LianLiUniHub.SpeedByte(70) }, hid.Written.Single());
+    }
+
+    [Fact]
+    public void Hub_port_following_motherboard_has_no_control()
+    {
+        var (hub, hid, cfg) = Hub();
+        cfg.FollowMotherboard = [false, true, false, false];
+        hid.Written.Clear();
+        hub.Update();
+        Assert.Contains(hid.Written, w => BitConverter.ToString(w) == "E0-10-31-22");
+        Assert.DoesNotContain(hub.Controls, c => c.Id.EndsWith("/1"));
+        Assert.Contains(hub.Sensors, s => s.Id == "/lianli/unihub/0/fan/1");
+    }
+
+    [Fact]
+    public void Hub_unplugged_drops_and_reports_no_readings()
+    {
+        var (hub, hid, _) = Hub();
+        hid.Fail = true;
+        hub.Update();
+        Assert.False(hub.IsOpen);
+        Assert.Empty(hub.Controls);
+        Assert.Null(hub.Read("/lianli/unihub/0/fan/0"));
+        Assert.Throws<InvalidOperationException>(() => hub.SetControl("/lianli/unihub/0/control/0", 50));
+    }
+
+    [Fact]
+    public void Hub_lighting_sends_setup_once_then_color_and_mode()
+    {
+        var (hub, hid, _) = Hub();
+        var lights = hub.Discover().ToList();
+        Assert.Equal(3, lights.Count);
+        Assert.Equal(48, lights[0].LedCount);
+        hid.Written.Clear();
+
+        lights[1].SetColor(new Rgb(10, 20, 30));
+        var w = hid.Written;
+        Assert.Equal("E0-10-30-00-00-00-00", BitConverter.ToString(w[0]));      // hub owns the LEDs
+        Assert.Equal("E0-10-32-03", BitConverter.ToString(w[1]));                // port 1: 3 fans
+        Assert.Equal("E0-10-32-13", BitConverter.ToString(w[2]));
+        Assert.Equal("E0-10-32-21", BitConverter.ToString(w[3]));
+        Assert.Equal("E0-10-34", BitConverter.ToString(w[4]));
+        var color = w[5];
+        Assert.Equal(194, color.Length);
+        Assert.Equal(new byte[] { 0xE0, 0x31, 10, 30, 20 }, color[..5]);         // red, blue, green
+        Assert.Equal(new byte[] { 10, 30, 20 }, color[(2 + 47 * 3)..(2 + 48 * 3)]);
+        Assert.All(color[(2 + 48 * 3)..], b => Assert.Equal(0, b));              // unused LEDs stay dark
+        Assert.Equal("E0-11-01-02-00-00", BitConverter.ToString(w[6]));
+
+        hid.Written.Clear();
+        lights[1].SetColor(new Rgb(1, 2, 3));
+        Assert.Equal(2, hid.Written.Count);
+    }
+
+    [Fact]
+    public void Kraken_fixed_color_packet()
+    {
+        var p = KrakenX3Lights.FixedColorPacket(0b010, new Rgb(0x11, 0x22, 0x33));
+        Assert.Equal(64, p.Length);
+        Assert.Equal(new byte[] { 0x2A, 0x04, 0x02, 0x02, 0x00, 0x32, 0x00, 0x22, 0x11, 0x33 }, p[..10]);
+        Assert.Equal(new byte[] { 0x00, 0x01, 0x00, 0x08, 0x03 }, p[55..60]);
+        Assert.Equal(1, KrakenX3Lights.FixedColorPacket(0b100, Rgb.Black)[58]);
+    }
+
+    [Fact]
+    public void Kraken_lighting_writes_ring_and_logo_and_respects_the_switch()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(new HidCandidate("k", 0x1E71, 0x2007, "NZXT KrakenX Control", 64, 64, 0, []));
+        var on = true;
+        var kraken = new KrakenX3Lights(hid, () => on);
+        var light = Assert.Single(kraken.Discover());
+        light.SetColor(new Rgb(255, 0, 0));
+        Assert.Equal(new byte[] { 2, 4 }, hid.Written.Select(w => w[2]));
+        on = false;
+        Assert.Empty(kraken.Discover());
+    }
+
+    [Fact]
+    public void Msi_changes_only_color_fields_and_never_saves()
+    {
+        var current = new byte[185];
+        for (var i = 0; i < current.Length; i++) current[i] = (byte)(i % 7 + 1);
+        current[0] = 0x52;
+        current[184] = 1;
+        var next = MsiMysticLight.WithStaticColor(current, new Rgb(1, 2, 3));
+        Assert.Equal(0, next[184]);
+        Assert.Equal(new byte[] { 1, 1, 2, 3 }, next[1..5]);
+        Assert.Equal(new byte[] { 1, 2, 3 }, next[6..9]);
+        Assert.Equal(0x80, next[9] & 0x80);
+        Assert.Equal(10, (next[5] >> 2) & 0x1F);
+        // Zones Aircurve doesn't manage (the two JPIPE headers at 11-30, JCORSAIR at 53-73) are untouched.
+        Assert.Equal(current[11..31], next[11..31]);
+        Assert.Equal(current[53..74], next[53..74]);
+    }
+
+    [Fact]
+    public void Msi_refuses_a_board_with_a_different_report_size()
+    {
+        var hid = new FakeHid { FeatureReport = new byte[162] };
+        hid.Present.Add(new HidCandidate("m", 0x1462, 0x7D32, "MYSTIC LIGHT", 0, 0, 185, [0x52]));
+        var msi = new MsiMysticLight(hid, () => true);
+        Assert.Empty(msi.Discover());
+
+        hid.FeatureReport = new byte[185];
+        hid.FeatureReport[0] = 0x52;
+        var light = Assert.Single(msi.Discover());
+        light.SetColor(new Rgb(9, 9, 9));
+        Assert.Equal(185, hid.Features.Single().Length);
+    }
+
+    [Fact]
+    public void Composite_routes_each_id_to_its_owner_and_survives_a_failing_part()
+    {
+        var a = new FakeHardware();
+        var sim = new SimulatedHardware();
+        var errors = 0;
+        var all = new CompositeHardware([a, new Broken(), sim]) { OnError = (_, _) => errors++ };
+        all.Open();
+        Assert.True(errors > 0);
+        Assert.Contains(all.Controls, c => c.Hardware == "Lian Li UNI HUB");
+        all.SetControl("/lianli/unihub/0/control/0", 33);
+        all.Update();
+        Assert.Equal(33, all.Read("/lianli/unihub/0/control/0"));
+        Assert.Null(all.Read("nope"));
+    }
+
+    [Fact]
+    public void Engine_tracks_min_and_max_for_the_monitor()
+    {
+        var sim = new SimulatedHardware();
+        sim.Open();
+        var cfg = new AircurveConfig();
+        var e = new ControlEngine(sim, null, new FakeProcesses(), () => cfg);
+        var t = DateTimeOffset.UtcNow;
+        e.Tick(t);
+        e.Tick(t.AddSeconds(1));
+        var s = e.State!.Sensors.First(x => x.Id == "/intelcpu/0/temperature/0");
+        Assert.NotNull(s.Min);
+        Assert.True(s.Min <= s.Value && s.Value <= s.Max);
+        Assert.Equal("°C", s.Unit);
+    }
+
+    private sealed class Broken : IHardware
+    {
+        public IReadOnlyList<SensorInfo> Sensors => [];
+        public IReadOnlyList<ControlInfo> Controls => [];
+        public void Open() => throw new IOException("no driver");
+        public void Update() => throw new IOException("no driver");
+        public float? Read(string id) => null;
+        public void SetControl(string id, float p) { }
+        public void ReleaseControl(string id) { }
+        public void Dispose() { }
+    }
+}

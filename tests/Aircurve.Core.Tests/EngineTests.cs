@@ -187,7 +187,7 @@ public class EngineTests
         var e = new ControlEngine(hw, light, new FakeProcesses(), () => cfg);
         e.Tick(T0);
         Assert.Equal(new Rgb(128, 0, 128), light.Colors[0]);
-        Assert.Equal(new Rgb(0, 255, 0), light.Colors[1]);
+        Assert.Equal(new Rgb(0, 255, 0), light.Colors[3]);
         light.Colors.Clear();
         e.Tick(T0.AddSeconds(1));
         Assert.Empty(light.Colors);

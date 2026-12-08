@@ -5,15 +5,22 @@ $src = $PSScriptRoot
 $dest = Join-Path $env:ProgramFiles "Aircurve"
 $svc = "Aircurve"
 
+# PawnIO is the small signed driver that lets Aircurve reach the motherboard's fan chip.
+# Its installer ships in this folder, so nothing has to be downloaded by hand.
 $pawn = (Get-Service -Name PawnIO -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $env:ProgramFiles "PawnIO"))
 if (-not $pawn) {
-    Write-Warning "The PawnIO driver doesn't seem to be installed. Without it Aircurve can't reach the motherboard fan chip."
-    Write-Warning "Install it from https://pawnio.eu, then restart the Aircurve service (or run this script again)."
+    $setup = Join-Path $src "PawnIO_setup.exe"
+    if (Test-Path $setup) {
+        Write-Host "Installing the PawnIO driver..."
+        Start-Process -FilePath $setup -ArgumentList "-install", "-silent" -Wait
+    } else {
+        Write-Warning "PawnIO_setup.exe is missing from this folder. Motherboard fans won't show up until PawnIO is installed (https://pawnio.eu)."
+    }
 }
 
 foreach ($app in "NZXT CAM", "L-Connect 3", "LConnect3") {
     if (Get-Process -Name $app -ErrorAction SilentlyContinue) {
-        Write-Warning "$app is running. Close it and turn off its autostart, or it will fight Aircurve over the fans."
+        Write-Warning "$app is running. Close it and turn off its autostart (or uninstall it), or it will fight Aircurve over the fans and lights."
     }
 }
 
@@ -33,7 +40,7 @@ Copy-Item -Force (Join-Path $src "uninstall.ps1") $dest
 $exe = Join-Path $dest "service\Aircurve.Service.exe"
 if (-not (Get-Service -Name $svc -ErrorAction SilentlyContinue)) {
     New-Service -Name $svc -BinaryPathName "`"$exe`"" -DisplayName "Aircurve fan control" `
-        -Description "Controls fan speeds and RGB lighting. Dashboard: http://127.0.0.1:47600" -StartupType Automatic | Out-Null
+        -Description "Controls fan speeds and lighting, and monitors temperatures. Dashboard: http://127.0.0.1:47600" -StartupType Automatic | Out-Null
 }
 # If the service ever crashes, Windows restarts it after 5 seconds.
 sc.exe failure $svc reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null

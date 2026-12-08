@@ -1,16 +1,18 @@
 namespace Aircurve.Core;
 
-public enum SensorKind { Temperature, FanRpm, Control, Load, Other }
+public enum SensorKind { Temperature, FanRpm, Control, Load, Voltage, Clock, Power, Current, Data, Other }
 
 /// <summary>One reading the hardware layer exposes. Ids are stable across restarts.</summary>
-public sealed record SensorInfo(string Id, string Name, string Hardware, string HardwareType, SensorKind Kind, float? Value);
+public sealed record SensorInfo(
+    string Id, string Name, string Hardware, string HardwareType, SensorKind Kind, float? Value,
+    string Unit = "", float? Min = null, float? Max = null);
 
 /// <summary>Something whose speed can be set, such as a fan header or a pump.</summary>
 public sealed record ControlInfo(string Id, string Name, string Hardware, string HardwareType, string? RpmSensorId);
 
 public sealed record LightDeviceInfo(int Index, string Name, string Type, int LedCount);
 
-/// <summary>Sensors and fan controls. On Windows this is LibreHardwareMonitor.</summary>
+/// <summary>Sensors and fan controls. On Windows: LibreHardwareMonitor plus Aircurve's own USB drivers.</summary>
 public interface IHardware : IDisposable
 {
     void Open();
@@ -24,14 +26,29 @@ public interface IHardware : IDisposable
     void ReleaseControl(string controlId);
 }
 
-/// <summary>RGB devices. On Windows this is the OpenRGB SDK server.</summary>
+/// <summary>All RGB devices Aircurve can drive, as one list.</summary>
 public interface ILighting : IDisposable
 {
     bool Connected { get; }
-    /// <summary>Connects if not connected. Must not throw.</summary>
+    /// <summary>Finds devices if none are found yet. Must not throw.</summary>
     void TryConnect();
     IReadOnlyList<LightDeviceInfo> Devices { get; }
     void SetColor(int deviceIndex, Rgb color);
+}
+
+/// <summary>One thing that shows one color, such as a Lian Li hub port or the Kraken pump head.</summary>
+public interface ILightDevice
+{
+    string Name { get; }
+    string Type { get; }
+    int LedCount { get; }
+    void SetColor(Rgb color);
+}
+
+/// <summary>A driver that finds light devices of one kind.</summary>
+public interface ILightProvider : IDisposable
+{
+    IEnumerable<ILightDevice> Discover();
 }
 
 public interface IProcessSource
@@ -51,5 +68,101 @@ public sealed class SystemProcessSource : IProcessSource
             finally { p.Dispose(); }
         }
         return set;
+    }
+}
+
+/// <summary>Several hardware sources shown as one. Each id belongs to the source that reported it.</summary>
+public sealed class CompositeHardware(IEnumerable<IHardware> parts) : IHardware
+{
+    private readonly List<IHardware> _parts = parts.ToList();
+    private Dictionary<string, IHardware> _owner = new();
+
+    public IReadOnlyList<SensorInfo> Sensors { get; private set; } = [];
+    public IReadOnlyList<ControlInfo> Controls { get; private set; } = [];
+    public Action<IHardware, Exception>? OnError { get; set; }
+
+    public void Open()
+    {
+        foreach (var p in _parts)
+        {
+            try { p.Open(); } catch (Exception e) { OnError?.Invoke(p, e); }
+        }
+        Rebuild();
+    }
+
+    public void Update()
+    {
+        foreach (var p in _parts)
+        {
+            try { p.Update(); } catch (Exception e) { OnError?.Invoke(p, e); }
+        }
+        Rebuild();
+    }
+
+    private void Rebuild()
+    {
+        var owner = new Dictionary<string, IHardware>();
+        foreach (var p in _parts)
+        {
+            foreach (var s in p.Sensors) owner.TryAdd(s.Id, p);
+            foreach (var c in p.Controls) owner.TryAdd(c.Id, p);
+        }
+        _owner = owner;
+        Sensors = _parts.SelectMany(p => p.Sensors).ToList();
+        Controls = _parts.SelectMany(p => p.Controls).ToList();
+    }
+
+    public float? Read(string sensorId) => _owner.TryGetValue(sensorId, out var p) ? p.Read(sensorId) : null;
+
+    public void SetControl(string controlId, float percent)
+    {
+        if (!_owner.TryGetValue(controlId, out var p)) throw new InvalidOperationException($"control '{controlId}' not found");
+        p.SetControl(controlId, percent);
+    }
+
+    public void ReleaseControl(string controlId)
+    {
+        if (_owner.TryGetValue(controlId, out var p)) p.ReleaseControl(controlId);
+    }
+
+    public void Dispose()
+    {
+        foreach (var p in _parts) p.Dispose();
+    }
+}
+
+/// <summary>Lighting made of several drivers (Lian Li hub, Kraken, motherboard).</summary>
+public sealed class ProviderLighting(IEnumerable<ILightProvider> providers) : ILighting
+{
+    private readonly List<ILightProvider> _providers = providers.ToList();
+    private List<ILightDevice> _devices = new();
+
+    public Action<Exception>? OnError { get; set; }
+    public bool Connected => _devices.Count > 0;
+    public IReadOnlyList<LightDeviceInfo> Devices =>
+        _devices.Select((d, i) => new LightDeviceInfo(i, d.Name, d.Type, d.LedCount)).ToList();
+
+    public void TryConnect()
+    {
+        var found = new List<ILightDevice>();
+        foreach (var p in _providers)
+        {
+            try { found.AddRange(p.Discover()); }
+            catch (Exception e) { OnError?.Invoke(e); }
+        }
+        _devices = found;
+    }
+
+    public void SetColor(int deviceIndex, Rgb color)
+    {
+        if (deviceIndex >= 0 && deviceIndex < _devices.Count) _devices[deviceIndex].SetColor(color);
+    }
+
+    /// <summary>Forget every device so the next TryConnect finds them again (after a USB error).</summary>
+    public void Reset() => _devices = new();
+
+    public void Dispose()
+    {
+        foreach (var p in _providers) p.Dispose();
     }
 }

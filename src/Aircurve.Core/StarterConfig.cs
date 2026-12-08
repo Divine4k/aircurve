@@ -44,11 +44,12 @@ public static class StarterConfig
             var isPump = ctl.HardwareType == "Cooler" && ctl.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
             c.Fans.Add(new FanConfig
             {
-                Name = UniqueName(c, ctl.Name, ctl.Hardware),
+                Name = UniqueName(c, ctl.HardwareType == "FanHub" ? $"Lian Li {ctl.Name.ToLowerInvariant()}" : ctl.Name, ctl.Hardware),
                 Control = ctl.Id,
                 RpmSensor = ctl.RpmSensorId,
                 Curve = isPump ? "Pump" : "Balanced",
-                MinPercent = isPump ? 50 : 20,
+                // The Lian Li hub never lets its fans stop, so 0% is already a safe minimum there.
+                MinPercent = isPump ? 50 : ctl.HardwareType == "FanHub" ? 0 : 20,
             });
         }
 

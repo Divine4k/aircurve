@@ -21,7 +21,9 @@ jobs:
         run: |
           dotnet publish src/Aircurve.Service -c Release -r win-x64 --self-contained -o out/Aircurve/service
           dotnet publish src/Aircurve.Desktop -c Release -r win-x64 --self-contained -o out/Aircurve/desktop
-          Copy-Item scripts/install.ps1, scripts/uninstall.ps1 out/Aircurve/
+          Copy-Item scripts/install.ps1, scripts/uninstall.ps1, scripts/Install.cmd out/Aircurve/
+          # The PawnIO driver installer rides along, so setup needs no other downloads.
+          Invoke-WebRequest https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe -OutFile out/Aircurve/PawnIO_setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: Aircurve-win-x64

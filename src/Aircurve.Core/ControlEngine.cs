@@ -24,10 +24,13 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private static readonly TimeSpan SpinUpTime = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProcessScanEvery = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan LightReconnectEvery = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LightRefreshEvery = TimeSpan.FromSeconds(30);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, FanRuntime> _fans = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, Rgb> _lastColors = new();
+    private readonly Dictionary<string, (float Min, float Max)> _minMax = new();
+    private bool _lightingFailed;
     private readonly HashSet<string> _held = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _touchedControls = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlySet<string> _running = new HashSet<string>();
@@ -39,6 +42,9 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private EngineState? _state;
 
     public object HardwareLock => _gate;
+
+    /// <summary>Forgets the lowest and highest values seen (the monitor's "reset min/max").</summary>
+    public void ResetMinMax() { lock (_gate) _minMax.Clear(); }
     public EngineState? State { get { lock (_gate) return _state; } }
 
     public string? ManualProfile
@@ -95,7 +101,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
             var lights = DriveLights(cfg, profile, now, warnings);
 
-            _state = new EngineState(now, profileName, _manualProfile, _emergency, hardware.Sensors, mixes,
+            _state = new EngineState(now, profileName, _manualProfile, _emergency, WithMinMax(hardware.Sensors), mixes,
                 fanStates, lighting?.Connected ?? false, lights, warnings);
         }
     }
@@ -121,6 +127,22 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     }
 
     public float? ReadRaw(string sensorId) { lock (_gate) return hardware.Read(sensorId); }
+
+    private List<SensorInfo> WithMinMax(IReadOnlyList<SensorInfo> sensors)
+    {
+        var result = new List<SensorInfo>(sensors.Count);
+        foreach (var s in sensors)
+        {
+            if (s.Value is { } v && float.IsFinite(v))
+            {
+                var mm = _minMax.TryGetValue(s.Id, out var old) ? (Math.Min(old.Min, v), Math.Max(old.Max, v)) : (v, v);
+                _minMax[s.Id] = mm;
+                result.Add(s with { Min = mm.Item1, Max = mm.Item2 });
+            }
+            else result.Add(_minMax.TryGetValue(s.Id, out var old) ? s with { Min = old.Min, Max = old.Max } : s);
+        }
+        return result;
+    }
 
     private (string, Profile?) PickProfile(AircurveConfig cfg)
     {
@@ -220,18 +242,18 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
     private List<LightState> DriveLights(AircurveConfig cfg, Profile? profile, DateTimeOffset now, List<string> warnings)
     {
         var result = new List<LightState>();
-        if (lighting == null || !cfg.OpenRgb.Enabled) return result;
-        if (!lighting.Connected && now - _lastLightConnect >= LightReconnectEvery)
+        if (lighting == null || !cfg.LightingEnabled) return result;
+        // Look for devices again after a failure, and every so often in case one was plugged in
+        // or another program changed the colors.
+        var wait = !lighting.Connected || _lightingFailed ? LightReconnectEvery : LightRefreshEvery;
+        if (now - _lastLightConnect >= wait)
         {
             _lastLightConnect = now;
+            _lightingFailed = false;
             lighting.TryConnect();
             _lastColors.Clear();
         }
-        if (!lighting.Connected)
-        {
-            warnings.Add("Lighting: OpenRGB is not running or its SDK server is off.");
-            return result;
-        }
+        if (!lighting.Connected) return result;
 
         var rules = profile?.Lighting ?? cfg.Lighting;
         foreach (var dev in lighting.Devices)
@@ -244,19 +266,27 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
                 LightMode.Static => Rgb.TryParse(rule.Color, out var c) ? c : Rgb.Black,
                 _ => GradientColor(rule, Resolve(cfg, rule.Sensor ?? "")),
             };
-            if (!_lastColors.TryGetValue(dev.Index, out var prev) || prev != color)
+            // Skip changes the eye can't see, to keep USB traffic low.
+            if (!_lastColors.TryGetValue(dev.Index, out var prev) || Distance(prev, color) >= 4 || (color == Rgb.Black && prev != color))
             {
                 try
                 {
                     lighting.SetColor(dev.Index, color);
                     _lastColors[dev.Index] = color;
                 }
-                catch (Exception e) { warnings.Add($"Lighting {dev.Name}: {e.Message}"); }
+                catch (Exception e)
+                {
+                    warnings.Add($"Lighting {dev.Name}: {e.Message}");
+                    _lightingFailed = true;
+                }
             }
+            else color = prev;
             result.Add(new LightState(dev.Index, dev.Name, color.ToString(), rule.Mode.ToString().ToLowerInvariant()));
         }
         return result;
     }
+
+    private static int Distance(Rgb a, Rgb b) => Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
 
     public static Rgb GradientColor(LightRule rule, float? temperature)
     {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Aircurve.Core;
+using Aircurve.Core.Devices;
 using Aircurve.Service;
 using Aircurve.Service.Hardware;
 
@@ -18,6 +19,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 var store = new ConfigStore(configPath);
+IHidBus usb = !simulate && OperatingSystem.IsWindows() ? new WindowsHidBus() : new NoHidBus();
 builder.Services.AddSingleton(store);
 if (simulate)
 {
@@ -26,9 +28,33 @@ if (simulate)
 }
 else
 {
-    builder.Services.AddSingleton<IHardware, LhmHardware>();
+    // Everything is built in: LibreHardwareMonitor for the board, CPU, GPU and Kraken pump,
+    // and Aircurve's own USB drivers for the Lian Li hub and for lighting.
+    var bus = usb;
+    builder.Services.AddSingleton(sp =>
+    {
+        var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Aircurve.Devices");
+        return new LianLiUniHub(bus, () => store.Current.Devices.LianLi, m => log.LogInformation("{Message}", m));
+    });
+    builder.Services.AddSingleton<LhmHardware>();
+    builder.Services.AddSingleton<IHardware>(sp =>
+    {
+        var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Aircurve.Devices");
+        return new CompositeHardware([sp.GetRequiredService<LhmHardware>(), sp.GetRequiredService<LianLiUniHub>()])
+        {
+            OnError = (part, e) => log.LogWarning("{Part}: {Message}", part.GetType().Name, e.Message),
+        };
+    });
     builder.Services.AddSingleton<ILighting>(sp =>
-        new OpenRgbLighting(sp.GetRequiredService<ILogger<OpenRgbLighting>>(), () => store.Current.OpenRgb));
+    {
+        var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Aircurve.Devices");
+        void Info(string m) => log.LogInformation("{Message}", m);
+        return new ProviderLighting([
+            sp.GetRequiredService<LianLiUniHub>(),
+            new KrakenX3Lights(bus, () => store.Current.Devices.KrakenLighting, Info),
+            new MsiMysticLight(bus, () => store.Current.Devices.MsiLighting, Info),
+        ]) { OnError = e => log.LogWarning("Lighting: {Message}", e.Message) };
+    });
 }
 builder.Services.AddSingleton<IProcessSource, SystemProcessSource>();
 builder.Services.AddSingleton(sp => new ControlEngine(
@@ -77,6 +103,24 @@ api.MapPost("/profile", (ControlEngine e, ProfileRequest body) =>
     e.ManualProfile = body.Name;
     return Results.Ok(new { manual = e.ManualProfile });
 });
+// What Aircurve's own USB drivers can see. Handy when a device doesn't show up.
+api.MapGet("/devices", (ControlEngine e) =>
+{
+    lock (e.HardwareLock)
+    {
+        try
+        {
+            return Results.Ok(new[]
+            {
+                (Name: "Lian Li UNI HUB", Vid: LianLiUniHub.VendorId, Pids: LianLiUniHub.ProductIds),
+                (Name: "NZXT Kraken", Vid: KrakenX3Lights.VendorId, Pids: KrakenX3Lights.ProductIds),
+                (Name: "MSI motherboard lighting", Vid: MsiMysticLight.VendorId, Pids: MsiMysticLight.ProductIds),
+            }.Select(d => new { driver = d.Name, found = usb.Find(d.Vid, d.Pids) }));
+        }
+        catch (Exception ex) { return Results.Problem(ex.Message); }
+    }
+});
+api.MapPost("/monitor/reset", (ControlEngine e) => { e.ResetMinMax(); return Results.Ok(); });
 api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start(fan));
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));
 

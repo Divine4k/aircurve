@@ -19,6 +19,8 @@ public sealed class LhmHardware(ILogger<LhmHardware> log) : IHardware
         IsMotherboardEnabled = true,
         IsControllerEnabled = true,   // NZXT Kraken and other USB coolers
         IsStorageEnabled = true,
+        IsMemoryEnabled = true,
+        IsPsuEnabled = true,
     };
     private readonly Dictionary<string, ISensor> _byId = new();
     private IReadOnlyList<SensorInfo> _sensors = [];
@@ -49,16 +51,22 @@ public sealed class LhmHardware(ILogger<LhmHardware> log) : IHardware
             {
                 var id = s.Identifier.ToString();
                 _byId[id] = s;
-                var kind = s.SensorType switch
+                var (kind, unit) = s.SensorType switch
                 {
-                    SensorType.Temperature => SensorKind.Temperature,
-                    SensorType.Fan => SensorKind.FanRpm,
-                    SensorType.Control => SensorKind.Control,
-                    SensorType.Load => SensorKind.Load,
-                    _ => SensorKind.Other,
+                    SensorType.Temperature => (SensorKind.Temperature, "°C"),
+                    SensorType.Fan => (SensorKind.FanRpm, "RPM"),
+                    SensorType.Control => (SensorKind.Control, "%"),
+                    SensorType.Load => (SensorKind.Load, "%"),
+                    SensorType.Voltage => (SensorKind.Voltage, "V"),
+                    SensorType.Clock => (SensorKind.Clock, "MHz"),
+                    SensorType.Power => (SensorKind.Power, "W"),
+                    SensorType.Current => (SensorKind.Current, "A"),
+                    SensorType.Data => (SensorKind.Data, "GB"),
+                    SensorType.SmallData => (SensorKind.Data, "MB"),
+                    _ => (SensorKind.Other, ""),
                 };
                 if (kind == SensorKind.Other) continue;
-                sensors.Add(new SensorInfo(id, s.Name, hw.Name, hw.HardwareType.ToString(), kind, s.Value));
+                sensors.Add(new SensorInfo(id, s.Name, hw.Name, hw.HardwareType.ToString(), kind, s.Value, unit));
                 if (kind == SensorKind.Control && s.Control != null)
                 {
                     var rpm = hw.Sensors.FirstOrDefault(f => f.SensorType == SensorType.Fan && f.Index == s.Index);
