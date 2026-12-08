@@ -19,6 +19,9 @@ internal static class Program
         using var single = new Mutex(true, "Aircurve.Desktop", out var first);
         if (!first) return;
         ApplicationConfiguration.Initialize();
+        // Never show the raw .NET crash dialog; a problem in the window must not look like a broken app.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, _) => { };
         Application.Run(new TrayContext(openWindow: !args.Contains("--tray")));
     }
 }
@@ -140,12 +143,34 @@ internal sealed class DashboardForm : Form
         Controls.Add(web);
         Load += async (_, _) =>
         {
-            var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
-                null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aircurve", "WebView2"));
-            await web.EnsureCoreWebView2Async(env);
-            web.CoreWebView2.Settings.AreDevToolsEnabled = true;
-            web.CoreWebView2.Navigate(Program.ServiceUrl);
+            try
+            {
+                var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
+                    null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Aircurve", "WebView2"));
+                await web.EnsureCoreWebView2Async(env);
+                web.CoreWebView2.Navigate(Program.ServiceUrl);
+            }
+            catch (Exception)
+            {
+                // The embedded browser couldn't start on this PC. Show the same dashboard in an
+                // Edge app window instead (Edge ships with Windows), so the app still opens.
+                OpenInEdge();
+                Close();
+            }
         };
+    }
+
+    public static void OpenInEdge()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("msedge.exe", $"--app={Program.ServiceUrl} --window-size=1320,900") { UseShellExecute = true });
+        }
+        catch
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Program.ServiceUrl) { UseShellExecute = true }); }
+            catch { /* nothing more we can do; the tray icon still works */ }
+        }
     }
 }
 
