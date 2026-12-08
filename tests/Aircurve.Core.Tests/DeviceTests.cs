@@ -12,13 +12,14 @@ internal sealed class FakeHid : IHidBus, IHidDevice
     public byte[] InputReport { get; set; } = new byte[65];
     public byte[] FeatureReport { get; set; } = [];
     public bool Fail { get; set; }
+    public bool FailReads { get; set; }
     public int Opens { get; private set; }
 
     public IReadOnlyList<HidCandidate> Find(int vid, IReadOnlyCollection<int> pids) =>
         Present.Where(c => c.VendorId == vid && pids.Contains(c.ProductId)).ToList();
     public IHidDevice Open(HidCandidate c) { Opens++; return this; }
     public void Write(ReadOnlySpan<byte> report) { if (Fail) throw new IOException("unplugged"); Written.Add(report.ToArray()); }
-    public byte[] GetInputReport(byte id) { if (Fail) throw new IOException("unplugged"); return InputReport; }
+    public byte[] GetInputReport(byte id) { if (Fail || FailReads) throw new IOException("unplugged"); return InputReport; }
     public byte[] GetFeature(byte id, int length) => FeatureReport;
     public void SetFeature(ReadOnlySpan<byte> report) => Features.Add(report.ToArray());
     public void Dispose() { }
@@ -104,15 +105,47 @@ public class DeviceTests
     }
 
     [Fact]
-    public void Hub_unplugged_drops_and_reports_no_readings()
+    public void Hub_that_wont_report_rpm_still_controls_fans()
+    {
+        var (hub, hid, _) = Hub();
+        hid.FailReads = true;
+        hub.Update(); hub.Update(); hub.Update();
+        Assert.True(hub.IsOpen);
+        Assert.Equal(3, hub.Controls.Count);
+        Assert.Null(hub.Read("/lianli/unihub/0/fan/0"));
+        Assert.Contains("won't report RPM", hub.Status);
+        hub.SetControl("/lianli/unihub/0/control/0", 50);
+    }
+
+    [Fact]
+    public void Hub_unplugged_drops_on_write_and_reports_no_readings()
     {
         var (hub, hid, _) = Hub();
         hid.Fail = true;
-        hub.Update();
+        Assert.Throws<IOException>(() => hub.SetControl("/lianli/unihub/0/control/0", 50));
         Assert.False(hub.IsOpen);
+        hub.Update();
         Assert.Empty(hub.Controls);
         Assert.Null(hub.Read("/lianli/unihub/0/fan/0"));
-        Assert.Throws<InvalidOperationException>(() => hub.SetControl("/lianli/unihub/0/control/0", 50));
+    }
+
+    [Fact]
+    public void Newer_hub_models_use_their_own_commands()
+    {
+        var hid = new FakeHid();
+        hid.Present.Add(new HidCandidate("v2", 0x0CF2, 0xA103, "LianLi-UNI FAN-SL V2", 353, 65, 0, [0xE0]));
+        var cfg = new LianLiSettings { FansPerPort = [2, 0, 0, 0] };
+        var hub = new LianLiUniHub(hid, () => cfg, sleep: _ => { });
+        hub.Open();
+        Assert.Equal("E0-10-62-10", BitConverter.ToString(hid.Written[0]));
+        hid.InputReport = new byte[65];
+        new byte[] { 0xE0, 0x00, 0x05, 0xDC }.CopyTo(hid.InputReport, 0);
+        hub.Update();
+        Assert.Equal(1500, hub.Read("/lianli/unihub/0/fan/0"));          // V2 reports start one byte later
+        hid.Written.Clear();
+        hub.SetControl("/lianli/unihub/0/control/0", 100);
+        Assert.Equal(new byte[] { 0xE0, 0x20, 0x00, 100 }, hid.Written.Single());   // 2000 rpm / 20
+        Assert.Empty(hub.Discover());                                     // lighting not known for V2 yet
     }
 
     [Fact]

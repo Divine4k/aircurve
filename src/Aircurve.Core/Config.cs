@@ -8,6 +8,8 @@ public enum LightMode { Static, Temperature, Off }
 
 public sealed class AircurveConfig
 {
+    /// <summary>Raised when a newer Aircurve needs to tidy an older config once.</summary>
+    public int Version { get; set; }
     public int PollIntervalMs { get; set; } = 1000;
     /// <summary>Any emergency sensor at or above this sends every fan to 100%.</summary>
     public float EmergencyTemperature { get; set; } = 90;

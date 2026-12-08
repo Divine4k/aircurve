@@ -14,6 +14,11 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
             store.Load();
             var errors = ConfigValidator.Validate(store.Current);
             foreach (var e in errors) log.LogWarning("Config problem: {Error}", e);
+            lock (engine.HardwareLock)
+            {
+                try { hardware.Update(); } catch (Exception e) { log.LogWarning("First hardware read failed: {Message}", e.Message); }
+                Change(c => StarterConfig.Upgrade(c, hardware.Sensors, hardware.Controls), "Tidied the config from an older version");
+            }
         }
         else
         {
@@ -36,12 +41,35 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
             try { engine.Tick(DateTimeOffset.UtcNow); }
             catch (Exception e) { log.LogError(e, "Control tick failed"); }
 
+            try { AdoptHub(); }
+            catch (Exception e) { log.LogWarning("Could not add the Lian Li fans: {Message}", e.Message); }
+
             if (store.Current.PollIntervalMs != interval)
             {
                 interval = store.Current.PollIntervalMs;
                 timer.Period = TimeSpan.FromMilliseconds(interval);
             }
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+    }
+
+    private int _hubControls = -1;
+
+    /// <summary>The hub can show up after the first start (L-Connect was open, cable replugged).</summary>
+    private void AdoptHub()
+    {
+        IReadOnlyList<ControlInfo> controls;
+        lock (engine.HardwareLock) controls = hardware.Controls.Where(c => c.HardwareType == "FanHub").ToList();
+        if (controls.Count == _hubControls) return;
+        _hubControls = controls.Count;
+        Change(c => StarterConfig.AdoptHubFans(c, controls), "Added the Lian Li hub's fans");
+    }
+
+    private void Change(Func<AircurveConfig, bool> edit, string what)
+    {
+        var copy = ConfigJson.Deserialize(ConfigJson.Serialize(store.Current));
+        if (!edit(copy)) return;
+        store.Save(copy);
+        log.LogInformation("{What}", what);
     }
 
     public override async Task StopAsync(CancellationToken ct)

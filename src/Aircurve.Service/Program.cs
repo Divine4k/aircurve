@@ -106,18 +106,27 @@ api.MapPost("/profile", (ControlEngine e, ProfileRequest body) =>
     return Results.Ok(new { manual = e.ManualProfile });
 });
 // What Aircurve's own USB drivers can see. Handy when a device doesn't show up.
-api.MapGet("/devices", (ControlEngine e) =>
+api.MapGet("/devices", (ControlEngine e, IServiceProvider sp) =>
 {
     lock (e.HardwareLock)
     {
         try
         {
-            return Results.Ok(new[]
+            var drivers = new[]
             {
                 (Name: "Lian Li UNI HUB", Vid: LianLiUniHub.VendorId, Pids: LianLiUniHub.ProductIds),
                 (Name: "NZXT Kraken", Vid: KrakenX3Lights.VendorId, Pids: KrakenX3Lights.ProductIds),
                 (Name: "MSI motherboard lighting", Vid: MsiMysticLight.VendorId, Pids: MsiMysticLight.ProductIds),
-            }.Select(d => new { driver = d.Name, found = usb.Find(d.Vid, d.Pids) }));
+            }.Select(d => new { driver = d.Name, found = usb.Find(d.Vid, d.Pids) }).ToList();
+            return Results.Ok(new
+            {
+                drivers,
+                hubStatus = sp.GetService<LianLiUniHub>()?.Status,
+                // Everything from Lian Li's two USB vendor ids, recognised or not, so an
+                // unknown hub model can be told apart from a hub Windows can't see at all.
+                lianLiHid = UsbScan.LianLiVendors.SelectMany(v => usb.Find(v, [])).ToList(),
+                lianLiUsb = UsbScan.Registry(UsbScan.LianLiVendors),
+            });
         }
         catch (Exception ex) { return Results.Problem(ex.Message); }
     }

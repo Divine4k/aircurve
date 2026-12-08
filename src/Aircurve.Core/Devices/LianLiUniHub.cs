@@ -12,16 +12,27 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     : IHardware, ILightProvider
 {
     public const int VendorId = 0x0CF2;
-    /// <summary>0x7750 is the original UNI HUB, 0xA100 the same hub after a firmware update.</summary>
-    public static readonly int[] ProductIds = [0x7750, 0xA100];
+
+    /// <summary>One hub generation: its fan-mode command, how it counts speed, and where RPM sits in its report.</summary>
+    public sealed record Model(string Name, byte ModeCommand, float MinRpm, float MaxRpm, float RpmPerStep, int RpmOffset, bool Lighting);
+
+    private static readonly Model Sl = new("UNI HUB SL", 0x31, 800, 1900, 19, 1, Lighting: true);
+    private static readonly Model Al = new("UNI HUB AL", 0x42, 800, 1900, 19, 1, Lighting: false);
+    private static readonly Model SlInfinity = new("UNI HUB SL-Infinity", 0x62, 200, 2100, 21, 1, Lighting: false);
+    private static readonly Model V2 = new("UNI HUB SL/AL V2", 0x62, 250, 2000, 20, 2, Lighting: false);
+
+    /// <summary>Every UNI HUB by USB product id. 0x7750 is the first SL hub, 0xA100 the same after a firmware update.</summary>
+    public static readonly IReadOnlyDictionary<int, Model> Models = new Dictionary<int, Model>
+    {
+        [0x7750] = Sl, [0xA100] = Sl, [0xA101] = Al, [0xA102] = SlInfinity, [0xA103] = V2, [0xA104] = V2, [0xA105] = V2,
+    };
+    public static readonly int[] ProductIds = Models.Keys.ToArray();
     public const int Ports = 4;
     public const string HardwareName = "Lian Li UNI HUB";
     public const string HardwareType = "FanHub";
     private const byte ReportId = 0xE0;
     private const int LedsPerFan = 16;
     private const int MaxLedsPerPort = 64;
-    /// <summary>The slowest and fastest the hub will run a UNI FAN SL, in RPM.</summary>
-    private const float MinRpm = 800, MaxRpm = 1900;
     /// <summary>Speed used when Aircurve lets go of a port, so fans never stay stuck on a slow speed.</summary>
     public const float ReleasePercent = 70;
     private static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(10);
@@ -34,6 +45,12 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
     private readonly bool[] _manual = new bool[Ports];
     private bool _lightsReady;
     private string _layout = "";
+    private Model _model = Sl;
+    private int _rpmFailures;
+    private DateTimeOffset _rpmRetryAt = DateTimeOffset.MinValue;
+
+    /// <summary>What the driver is doing, in words, for the Settings page.</summary>
+    public string Status { get; private set; } = "Not looked for yet.";
 
     public bool IsOpen => _dev != null;
     public IReadOnlyList<SensorInfo> Sensors { get; private set; } = [];
@@ -61,8 +78,16 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             // The hub shows up as more than one HID device. The right one accepts report 0xE0.
             var pick = candidates.FirstOrDefault(c => c.ReportIds.Contains(ReportId))
                        ?? candidates.OrderByDescending(c => c.MaxOutputLength).FirstOrDefault();
-            if (pick == null) return;
+            if (pick == null)
+            {
+                Status = "No UNI HUB found on USB. Check that L-Connect is closed and the hub's USB cable is plugged into the motherboard.";
+                return;
+            }
+            _model = Models[pick.ProductId];
             _dev = bus.Open(pick);
+            _rpmFailures = 0;
+            _rpmRetryAt = DateTimeOffset.MinValue;
+            Status = $"Connected: {_model.Name} ({pick.Product}).";
             _lightsReady = false;
             Array.Clear(_duty);
             Array.Clear(_manual);
@@ -73,6 +98,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         {
             log?.Invoke($"Lian Li UNI HUB could not be opened: {e.Message}");
             Drop();
+            Status = $"Found the hub but could not open it: {e.Message}";
         }
     }
 
@@ -96,7 +122,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         // High four bits pick the port, low four bits say "follow the motherboard PWM signal".
         var b = (byte)(0x10 << port);
         if (!manual) b |= (byte)(0x01 << port);
-        Send([ReportId, 0x10, 0x31, b], pauseMs: 200);
+        Send([ReportId, 0x10, _model.ModeCommand, b], pauseMs: 200);
     }
 
     public void Update()
@@ -107,24 +133,53 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
             if (cfg.Enabled && DateTimeOffset.UtcNow - _lastAttempt >= RetryEvery) TryOpen();
             if (_dev == null) { RebuildLists(cfg); return; }
         }
-        if (!cfg.Enabled) { Drop(); RebuildLists(cfg); return; }
+        if (!cfg.Enabled) { Drop(); Status = "Turned off in Settings."; RebuildLists(cfg); return; }
         try
         {
             if (LayoutKey(cfg) != _layout) { ApplyLayout(cfg); _lightsReady = false; }
-            // One input report holds all four speeds: two bytes each, high byte first, after the report id.
-            var report = _dev!.GetInputReport(ReportId);
-            for (var port = 0; port < Ports; port++)
-            {
-                var i = 1 + port * 2;
-                _rpm[port] = report.Length >= i + 2 ? (report[i] << 8) | report[i + 1] : null;
-            }
         }
         catch (Exception e)
         {
             log?.Invoke($"Lian Li UNI HUB stopped answering: {e.Message}");
             Drop();
+            Status = $"The hub stopped answering: {e.Message}";
+            RebuildLists(cfg);
+            return;
         }
+        ReadRpm();
         RebuildLists(cfg);
+    }
+
+    /// <summary>
+    /// Reads the four speeds. A hub that won't report speed can still be controlled, so a
+    /// failure here only blanks the RPM numbers; it doesn't disconnect the hub.
+    /// </summary>
+    private void ReadRpm()
+    {
+        if (DateTimeOffset.UtcNow < _rpmRetryAt) return;
+        try
+        {
+            // One input report holds all four speeds: two bytes each, high byte first.
+            var report = _dev!.GetInputReport(ReportId);
+            for (var port = 0; port < Ports; port++)
+            {
+                var i = _model.RpmOffset + port * 2;
+                _rpm[port] = report.Length >= i + 2 ? (report[i] << 8) | report[i + 1] : null;
+            }
+            if (_rpmFailures > 0) Status = $"Connected: {_model.Name}.";
+            _rpmFailures = 0;
+        }
+        catch (Exception e)
+        {
+            Array.Clear(_rpm);
+            if (++_rpmFailures == 3)
+            {
+                log?.Invoke($"Lian Li UNI HUB won't report fan speeds: {e.Message}");
+                Status = $"Connected: {_model.Name}. Speed control works, but the hub won't report RPM ({e.Message}).";
+            }
+            // Don't hammer a hub that keeps refusing.
+            if (_rpmFailures >= 3) _rpmRetryAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
+        }
     }
 
     private void RebuildLists(LianLiSettings cfg)
@@ -153,12 +208,14 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         return null;
     }
 
-    /// <summary>The byte the hub wants for a speed: target RPM divided by 19.</summary>
-    public static byte SpeedByte(float percent)
+    /// <summary>The byte the hub wants for a speed: the target RPM in the model's own steps.</summary>
+    public static byte SpeedByte(Model model, float percent)
     {
         percent = Math.Clamp(percent, 0, 100);
-        return (byte)((MinRpm + (MaxRpm - MinRpm) * percent / 100f) / 19f);
+        return (byte)((model.MinRpm + (model.MaxRpm - model.MinRpm) * percent / 100f) / model.RpmPerStep);
     }
+
+    public static byte SpeedByte(float percent) => SpeedByte(Sl, percent);
 
     public void SetControl(string controlId, float percent)
     {
@@ -170,12 +227,13 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         try
         {
             if (!_manual[port]) { SetPortMode(port, manual: true); _manual[port] = true; }
-            Send([ReportId, (byte)(0x20 + port), 0x00, SpeedByte(percent)], pauseMs: 50);
+            Send([ReportId, (byte)(0x20 + port), 0x00, SpeedByte(_model, percent)], pauseMs: 50);
             _duty[port] = percent;
         }
-        catch
+        catch (Exception e)
         {
             Drop();
+            Status = $"The hub stopped answering: {e.Message}";
             throw;
         }
     }
@@ -185,7 +243,7 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
         if (_dev == null || !TryPort(controlId, "control", out var port)) return;
         try
         {
-            Send([ReportId, (byte)(0x20 + port), 0x00, SpeedByte(ReleasePercent)], pauseMs: 50);
+            Send([ReportId, (byte)(0x20 + port), 0x00, SpeedByte(_model, ReleasePercent)], pauseMs: 50);
             _duty[port] = ReleasePercent;
         }
         catch { Drop(); }
@@ -195,7 +253,8 @@ public sealed class LianLiUniHub(IHidBus bus, Func<LianLiSettings> settings, Act
 
     public IEnumerable<ILightDevice> Discover()
     {
-        if (_dev == null) yield break;
+        // Lighting commands are only known for the SL hub so far.
+        if (_dev == null || !_model.Lighting) yield break;
         var cfg = settings();
         for (var port = 0; port < Ports; port++)
             if (cfg.FansPerPort[port] > 0) yield return new PortLight(this, port, cfg.FansPerPort[port]);

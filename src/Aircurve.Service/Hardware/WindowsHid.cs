@@ -17,7 +17,7 @@ public sealed class WindowsHidBus : IHidBus
         var found = new List<HidCandidate>();
         foreach (var d in DeviceList.Local.GetHidDevices(vendorId))
         {
-            if (!productIds.Contains(d.ProductID)) continue;
+            if (productIds.Count > 0 && !productIds.Contains(d.ProductID)) continue;
             int Safe(Func<int> f) { try { return f(); } catch { return 0; } }
             var ids = new List<byte>();
             try { ids.AddRange(d.GetReportDescriptor().Reports.Select(r => r.ReportID)); } catch { /* descriptor not readable */ }

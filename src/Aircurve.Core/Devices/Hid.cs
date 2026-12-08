@@ -18,6 +18,7 @@ public interface IHidDevice : IDisposable
 
 public interface IHidBus
 {
+    /// <summary>Devices from one vendor. An empty product list means every product.</summary>
     IReadOnlyList<HidCandidate> Find(int vendorId, IReadOnlyCollection<int> productIds);
     IHidDevice Open(HidCandidate candidate);
 }

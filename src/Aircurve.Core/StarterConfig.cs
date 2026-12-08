@@ -10,7 +10,7 @@ public static class StarterConfig
         var gpu = Pick(temps, t => t.HardwareType.StartsWith("Gpu"), "GPU Core", "GPU Hot Spot");
         var liquid = Pick(temps, t => t.HardwareType == "Cooler", "Liquid", "Coolant");
 
-        var c = new AircurveConfig();
+        var c = new AircurveConfig { Version = CurrentVersion };
         if (cpu != null) c.Mixes["CPU"] = new() { Sources = { cpu.Id } };
         if (gpu != null) c.Mixes["GPU"] = new() { Sources = { gpu.Id } };
         var hot = new SensorMix { Mode = MixMode.Max };
@@ -50,6 +50,7 @@ public static class StarterConfig
                 Curve = isPump ? "Pump" : "Balanced",
                 // The Lian Li hub never lets its fans stop, so 0% is already a safe minimum there.
                 MinPercent = isPump ? 50 : ctl.HardwareType == "FanHub" ? 0 : 20,
+                Enabled = !LeaveAlone(ctl, sensors),
             });
         }
 
@@ -75,6 +76,55 @@ public static class StarterConfig
         }
         else c.Lighting.Add(new LightRule { Device = "*", Mode = LightMode.Static, Color = "#2f6bff" });
         return c;
+    }
+
+    public const int CurrentVersion = 2;
+
+    /// <summary>
+    /// Fans Aircurve should list but not drive unless asked: the graphics card's own fans
+    /// (it runs them better itself, including stopping them when idle) and empty headers.
+    /// </summary>
+    public static bool LeaveAlone(ControlInfo ctl, IReadOnlyList<SensorInfo> sensors)
+    {
+        if (ctl.HardwareType.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase)) return true;
+        if (ctl.HardwareType is "FanHub" or "Cooler") return false;
+        var rpm = sensors.FirstOrDefault(s => s.Id == ctl.RpmSensorId);
+        return rpm is { Value: <= 0 };
+    }
+
+    /// <summary>One-time tidy of a config written by an older version. Returns true when it changed.</summary>
+    public static bool Upgrade(AircurveConfig c, IReadOnlyList<SensorInfo> sensors, IReadOnlyList<ControlInfo> controls)
+    {
+        if (c.Version >= CurrentVersion) return false;
+        foreach (var fan in c.Fans)
+        {
+            var ctl = controls.FirstOrDefault(x => x.Id == fan.Control);
+            if (ctl != null && LeaveAlone(ctl, sensors)) fan.Enabled = false;
+        }
+        c.Version = CurrentVersion;
+        return true;
+    }
+
+    /// <summary>Adds a fan for every hub port that showed up after the config was written.</summary>
+    public static bool AdoptHubFans(AircurveConfig c, IReadOnlyList<ControlInfo> controls)
+    {
+        var added = false;
+        foreach (var ctl in controls.Where(x => x.HardwareType == "FanHub"))
+        {
+            if (c.Fans.Any(f => f.Control == ctl.Id)) continue;
+            var curve = c.Curves.ContainsKey("Balanced") ? "Balanced" : c.Curves.Keys.FirstOrDefault();
+            if (curve == null) break;
+            c.Fans.Add(new FanConfig
+            {
+                Name = UniqueName(c, $"Lian Li {ctl.Name.ToLowerInvariant()}", ctl.Hardware),
+                Control = ctl.Id,
+                RpmSensor = ctl.RpmSensorId,
+                Curve = curve,
+                MinPercent = 0,
+            });
+            added = true;
+        }
+        return added;
     }
 
     private static SensorInfo? Pick(List<SensorInfo> temps, Func<SensorInfo, bool> onHardware, params string[] preferredNames)

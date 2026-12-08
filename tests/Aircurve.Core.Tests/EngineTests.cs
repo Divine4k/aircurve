@@ -245,3 +245,37 @@ public class EngineTests
         Assert.Contains(errors, x => x.Contains("missing"));
     }
 }
+
+public class StarterConfigTests
+{
+    private static SensorInfo Rpm(string id, float value) => new(id, id, "Board", "Motherboard", SensorKind.FanRpm, value, "RPM", null, null);
+    private static ControlInfo Ctl(string id, string type, string? rpm = null) => new(id, id, "Board", type, rpm);
+
+    [Fact]
+    public void Gpu_fans_and_empty_headers_are_listed_but_not_driven()
+    {
+        var sensors = new[] { Rpm("r1", 900), Rpm("r2", 0) };
+        var controls = new[] { Ctl("c1", "Motherboard", "r1"), Ctl("c2", "Motherboard", "r2"), Ctl("g", "GpuNvidia"), Ctl("/lianli/unihub/0/control/0", "FanHub") };
+        var cfg = StarterConfig.Create(sensors, controls);
+        Assert.Equal([true, false, false, true], cfg.Fans.Select(f => f.Enabled));
+    }
+
+    [Fact]
+    public void Old_config_is_tidied_once_and_hub_fans_are_added_when_the_hub_appears()
+    {
+        var sensors = new[] { Rpm("r1", 900), new SensorInfo("t", "CPU Package", "CPU", "Cpu", SensorKind.Temperature, 40, "°C", null, null) };
+        var controls = new List<ControlInfo> { Ctl("c1", "Motherboard", "r1"), Ctl("g", "GpuNvidia") };
+        var cfg = StarterConfig.Create(sensors, controls);
+        cfg.Version = 0;
+        foreach (var f in cfg.Fans) f.Enabled = true;
+        Assert.True(StarterConfig.Upgrade(cfg, sensors, controls));
+        Assert.False(cfg.Fans.Single(f => f.Control == "g").Enabled);
+        cfg.Fans.Single(f => f.Control == "g").Enabled = true;
+        Assert.False(StarterConfig.Upgrade(cfg, sensors, controls));
+
+        controls.Add(Ctl("/lianli/unihub/0/control/0", "FanHub"));
+        Assert.True(StarterConfig.AdoptHubFans(cfg, controls));
+        Assert.False(StarterConfig.AdoptHubFans(cfg, controls));
+        Assert.Empty(ConfigValidator.Validate(cfg));
+    }
+}

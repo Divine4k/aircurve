@@ -695,15 +695,29 @@ async function loadUsb() {
   const panel = $("usbPanel");
   if (!panel) return;
   try {
-    const list = await api.get("devices");
-    panel.replaceChildren(h("table", { class: "t" },
-      h("thead", {}, h("tr", {}, ["Driver", "Device", "Product id", "Report sizes (out / in / feature)", "Report ids"].map((x) => h("th", {}, x)))),
-      h("tbody", {}, list.map((d) => d.found.length
-        ? d.found.map((f) => h("tr", {}, h("td", {}, d.driver), h("td", {}, f.product),
-          h("td", { class: "num" }, f.productId.toString(16).toUpperCase().padStart(4, "0")),
-          h("td", { class: "num" }, `${f.maxOutputLength} / ${f.maxInputLength} / ${f.maxFeatureLength}`),
-          h("td", { class: "num" }, f.reportIds.map((x) => x.toString(16).toUpperCase()).join(" ") || "–")))
-        : h("tr", {}, h("td", {}, d.driver), h("td", { colspan: 4, style: "color:var(--muted)" }, "Not found"))))));
+    const info = await api.get("devices");
+    const hex = (n) => n.toString(16).toUpperCase().padStart(4, "0");
+    const known = new Set(info.drivers.flatMap((d) => d.found.map((f) => f.path)));
+    const strangers = info.lianLiHid.filter((f) => !known.has(f.path));
+    const row = (driver, f) => h("tr", {}, h("td", {}, driver), h("td", {}, f.product),
+      h("td", { class: "num" }, `${hex(f.vendorId)}:${hex(f.productId)}`),
+      h("td", { class: "num" }, `${f.maxOutputLength} / ${f.maxInputLength} / ${f.maxFeatureLength}`),
+      h("td", { class: "num" }, f.reportIds.map((x) => x.toString(16).toUpperCase()).join(" ") || "–"));
+    panel.replaceChildren(...[
+      info.hubStatus ? h("p", { style: "margin:0 0 12px" }, h("b", {}, "Lian Li hub: "), info.hubStatus) : null,
+      h("table", { class: "t" },
+        h("thead", {}, h("tr", {}, ["Driver", "Device", "USB id", "Report sizes (out / in / feature)", "Report ids"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, info.drivers.map((d) => d.found.length
+          ? d.found.map((f) => row(d.driver, f))
+          : h("tr", {}, h("td", {}, d.driver), h("td", { colspan: 4, style: "color:var(--muted)" }, "Not found"))),
+          strangers.map((f) => row("Lian Li (not recognised)", f)))),
+      h("p", { class: "hint", style: "margin:14px 0 6px" }, "Lian Li devices Windows knows about, including ones that aren't usable as they are:"),
+      info.lianLiUsb.length
+        ? h("table", { class: "t" },
+          h("thead", {}, h("tr", {}, ["USB id", "Name", "Windows driver", "Plugged in"].map((x) => h("th", {}, x)))),
+          h("tbody", {}, info.lianLiUsb.map((u) => h("tr", {}, h("td", { class: "num" }, u.id), h("td", {}, u.name),
+            h("td", {}, u.driver), h("td", {}, u.connected ? "Yes" : "No")))))
+        : h("span", { class: "hint" }, "None. Windows has never seen a Lian Li USB device on this PC, so the hub's USB cable is probably not connected to a motherboard USB 2.0 header.")].filter(Boolean));
   } catch { panel.replaceChildren(h("span", { class: "hint" }, "Could not list USB devices.")); }
 }
 
