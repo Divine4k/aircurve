@@ -1026,6 +1026,35 @@ function ledPreview(dev, getRule) {
   previews.push({ rule: getRule, leds, n, single: n === 1, dev });
   return art;
 }
+// Fans lit through the motherboard are one strip that every fan group on the hub shows. Each group is
+// drawn with as many fans as it really has, and the count can be set right here.
+const isBoardFans = (dev) => dev.type === "Fans" && /through the motherboard/i.test(dev.name);
+function fanGroupsPreview(dev, getRule) {
+  const ll = draft.devices.lianLi;
+  return h("div", { class: "groups" }, [0, 1, 2, 3].map((p) => {
+    const fans = Math.max(0, Math.min(6, ll.fansPerPort[p] ?? 0)), leds = [];
+    const fan = draft.fans.find((f) => /lianli/i.test(f.control) && f.control.endsWith(`/control/${p}`));
+    if (fans) previews.push({ rule: getRule, leds, n: fans * 16, single: false, dev });
+    return h("div", { class: "group" },
+      h("div", { class: "gname" }, h("strong", {}, fan?.name ?? `Fan group ${p + 1}`), h("span", { class: "hint", style: "margin:0" }, `Hub port ${p + 1}`)),
+      fans
+        ? h("svg", { class: "rings", viewBox: `0 0 ${fans * 76} 76`, style: `width:${fans * 62}px;max-width:100%` },
+          Array.from({ length: fans }, (_, f) => h("g", { transform: `translate(${f * 76 + 38} 38)` },
+            h("circle", { r: 33, class: "ring-body" }), h("circle", { r: 11, class: "ring-hub" }),
+            Array.from({ length: 16 }, (_, i) => {
+              const a = (i / 16) * 2 * Math.PI - Math.PI / 2;
+              const led = h("circle", { cx: Math.cos(a) * 27, cy: Math.sin(a) * 27, r: 3.6 });
+              leds.push(led); return led;
+            }))))
+        : h("span", { class: "hint", style: "margin:0;flex:1" }, "No fans on this port"),
+      h("label", { class: "gcount" }, "Fans",
+        h("input", { type: "number", min: 0, max: 6, step: 1, value: fans, onchange: (e) => {
+          ll.fansPerPort[p] = Math.max(0, Math.min(6, Math.round(+e.target.value || 0))); changed();
+          // Redrawn a moment later: taking a focused box off the page can fire this again in the middle of drawing.
+          setTimeout(render, 0);
+        } })));
+  }));
+}
 let painting = false;
 function startPreviews() { if (!painting) { painting = true; requestAnimationFrame(paintPreviews); } }
 function paintPreviews() {
@@ -1099,7 +1128,8 @@ function renderLighting() {
         h("div", { class: "seg", style: "margin-left:auto" },
           h("button", { class: own ? "" : "on", onclick: () => setOwn(false) }, "Same as whole PC"),
           h("button", { class: own ? "on" : "", onclick: () => setOwn(true) }, "Own effect"))),
-      ledPreview(d, () => effective(d)),
+      isBoardFans(d) ? fanGroupsPreview(d, () => effective(d)) : ledPreview(d, () => effective(d)),
+      isBoardFans(d) ? h("div", { class: "hint", style: "margin:-2px 0 10px" }, "All groups share one lighting cable, so each shows the same lights, fan for fan.") : null,
       h("div", { class: "hint", style: "margin:-6px 0 10px", "data-lightinfo": d.index }, lightInfo(d.index)),
       own ? effectEditor(own) : null);
   });
