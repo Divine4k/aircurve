@@ -40,6 +40,7 @@ internal sealed class TrayContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Aircurve", null, (_, _) => ShowWindow());
         menu.Items.Add(_profiles);
+        menu.Items.Add("Restart the fan service", null, async (_, _) => await ServiceControl.EnsureRunningAsync(_http, mayAsk: true, restart: true));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit (fans stay controlled)", null, (_, _) => Quit());
         menu.Opening += async (_, _) => await LoadProfilesAsync();
@@ -50,6 +51,8 @@ internal sealed class TrayContext : ApplicationContext
         _timer.Start();
         if (openWindow) ShowWindow();
     }
+
+    private int _missed;
 
     private void ShowWindow()
     {
@@ -83,7 +86,12 @@ internal sealed class TrayContext : ApplicationContext
         {
             _tray.Text = "Aircurve: service not running";
             SetIcon(Color.Gray);
+            // Gone for a while (about ten seconds, then once a minute): start it again, quietly. Asking for
+            // administrator rights is left to moments when the person is at the window.
+            if (++_missed % 20 == 3) _ = ServiceControl.EnsureRunningAsync(_http, mayAsk: false, restart: false);
+            return;
         }
+        _missed = 0;
         if (installing) StepAsideForUpdate();
     }
 
@@ -189,6 +197,23 @@ internal sealed class DashboardForm : Form
 
     private async Task StartAsync()
     {
+        // The page comes from the fan service. If that is not running, start it first, so opening Aircurve
+        // is all it ever takes to get going again.
+        using (var http = new HttpClient { BaseAddress = new Uri(Program.ServiceUrl), Timeout = TimeSpan.FromSeconds(3) })
+        {
+            if (!await ServiceControl.AnswersAsync(http))
+            {
+                _status.Text = "Starting Aircurve's fan service…";
+                if (!await ServiceControl.EnsureRunningAsync(http, mayAsk: true, restart: false))
+                {
+                    _status.Text = "Aircurve's fan service did not start.\n\nThis window opens by itself as soon as the service answers. " +
+                                   "You can also right-click the Aircurve icon next to the clock and choose \"Restart the fan service\".\n\n" +
+                                   "What went wrong is written to:\n" + ServiceControl.LogPath;
+                    while (!IsDisposed && !await ServiceControl.AnswersAsync(http)) await Task.Delay(2000);
+                    if (IsDisposed) return;
+                }
+            }
+        }
         try
         {
             await ShowDashboardAsync();
@@ -250,6 +275,73 @@ internal sealed class DashboardForm : Form
     {
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Program.ServiceUrl) { UseShellExecute = true }); }
         catch { /* no browser registered */ }
+    }
+}
+
+/// <summary>Starting the Aircurve Windows service from the tray program.</summary>
+internal static class ServiceControl
+{
+    private const string Name = "Aircurve";
+    private static int _busy;
+
+    public static string LogPath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Aircurve", "service.log");
+
+    /// <summary>Any answer counts, also "not ready yet": the question is whether the service is there.</summary>
+    public static async Task<bool> AnswersAsync(HttpClient http)
+    {
+        try { using var r = await http.GetAsync("api/tray"); return true; }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Makes sure the service runs. First the quiet way, which setup allows for the person at the PC. If Windows
+    /// refuses and <paramref name="mayAsk"/> is set, once more with an administrator prompt, which also ends a
+    /// service that is stuck. Returns whether the service answers afterwards.
+    /// </summary>
+    public static async Task<bool> EnsureRunningAsync(HttpClient http, bool mayAsk, bool restart)
+    {
+        if (Interlocked.Exchange(ref _busy, 1) == 1) return false;
+        try
+        {
+            if (!restart && await AnswersAsync(http)) return true;
+            if (restart) await RunAsync("sc.exe", $"stop {Name}", elevated: false);
+            var code = await RunAsync("sc.exe", $"start {Name}", elevated: false);
+            // 0 = starting, 1056 = already running. Anything else (5 = not allowed, 1053 = did not respond…)
+            // gets the thorough way when asking is fine.
+            if (await WaitAsync(http, code is 0 or 1056 ? 20 : 2)) return true;
+            if (!mayAsk) return false;
+            var sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
+            var kill = Path.Combine(Environment.SystemDirectory, "taskkill.exe");
+            await RunAsync("cmd.exe", $"/c \"\"{sc}\" stop {Name} & \"{kill}\" /F /IM Aircurve.Service.exe & \"{sc}\" start {Name}\"", elevated: true);
+            return await WaitAsync(http, 25);
+        }
+        finally { Interlocked.Exchange(ref _busy, 0); }
+    }
+
+    private static async Task<bool> WaitAsync(HttpClient http, int seconds)
+    {
+        for (var i = 0; i < seconds; i++)
+        {
+            if (await AnswersAsync(http)) return true;
+            await Task.Delay(1000);
+        }
+        return false;
+    }
+
+    private static async Task<int> RunAsync(string file, string arguments, bool elevated)
+    {
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo(file, arguments) { CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden };
+            if (elevated) { info.UseShellExecute = true; info.Verb = "runas"; }
+            else info.UseShellExecute = false;
+            using var p = System.Diagnostics.Process.Start(info);
+            if (p == null) return -1;
+            await p.WaitForExitAsync();
+            return p.ExitCode;
+        }
+        catch { return -1; }   // the person said no to the prompt, or the tool is missing
     }
 }
 

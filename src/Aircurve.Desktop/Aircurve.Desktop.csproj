@@ -5,7 +5,6 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Aircurve</AssemblyName>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />

@@ -8,7 +8,10 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
 {
     public override Task StartAsync(CancellationToken ct)
     {
-        lock (engine.HardwareLock) hardware.Open();
+        // A part that will not open must not take the whole service down with it: the dashboard has to
+        // come up so the problem can be seen, and the parts that do work are still controlled.
+        try { lock (engine.HardwareLock) hardware.Open(); }
+        catch (Exception e) { log.LogError(e, "Opening the hardware failed"); }
         if (store.Exists)
         {
             store.Load();
@@ -63,6 +66,7 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         new Thread(() => LightLoop(ct)) { IsBackground = true, Name = "Aircurve lighting" }.Start();
+        new Thread(() => Watchdog(ct)) { IsBackground = true, Name = "Aircurve watchdog" }.Start();
         var interval = store.Current.PollIntervalMs;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(interval));
         do
@@ -82,6 +86,22 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
                 timer.Period = TimeSpan.FromMilliseconds(interval);
             }
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// If a control tick gets stuck (a USB or bus call that never returns), nothing else can recover it.
+    /// Ending the process is the fix: Windows starts the service again five seconds later.
+    /// </summary>
+    private void Watchdog(CancellationToken ct)
+    {
+        while (!ct.WaitHandle.WaitOne(5000))
+        {
+            var done = engine.LastTickDoneAt;
+            if (done == 0 || Environment.TickCount64 - done < 45_000) continue;
+            log.LogCritical("The control loop has not finished a round for 45 seconds. Restarting the service.");
+            Thread.Sleep(300);
+            Environment.FailFast("Aircurve control loop stuck");
+        }
     }
 
     private int _hubControls = -1;
@@ -110,6 +130,40 @@ public sealed class EngineHost(IHardware hardware, ControlEngine engine, ConfigS
         engine.ReleaseAll();
         lock (engine.HardwareLock) hardware.Dispose();
         log.LogInformation("Fans handed back to the BIOS");
+    }
+}
+
+/// <summary>Writes warnings and errors to one small text file, starting over when it grows past half a megabyte.</summary>
+public sealed class FileLogProvider(string path) : ILoggerProvider
+{
+    private static readonly object Gate = new();
+
+    public static void Write(string path, string level, string category, string message)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Delete(path);
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {level} {category}: {message}{Environment.NewLine}");
+            }
+        }
+        catch { /* logging must never be the thing that breaks */ }
+    }
+
+    public ILogger CreateLogger(string categoryName) => new FileLogger(path, categoryName);
+    public void Dispose() { }
+
+    private sealed class FileLogger(string path, string category) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => level >= LogLevel.Warning || (level == LogLevel.Information && category.StartsWith("Aircurve") || category == "Microsoft.Hosting.Lifetime");
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(level)) return;
+            Write(path, level.ToString().ToUpperInvariant(), category, formatter(state, exception) + (exception != null ? " | " + exception : ""));
+        }
     }
 }
 

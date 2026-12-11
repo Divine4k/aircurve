@@ -18,6 +18,11 @@ builder.Services.ConfigureHttpJsonOptions(o =>
     foreach (var c in ConfigJson.Options.Converters) o.SerializerOptions.Converters.Add(c);
 });
 
+// Warnings and errors also go to a small file next to the settings, so a problem can be read after the fact.
+var logPath = Path.Combine(Path.GetDirectoryName(configPath) ?? ".", "service.log");
+builder.Logging.AddProvider(new FileLogProvider(logPath));
+AppDomain.CurrentDomain.UnhandledException += (_, e) => FileLogProvider.Write(logPath, "FATAL", "Unhandled", e.ExceptionObject?.ToString() ?? "");
+
 var store = new ConfigStore(configPath);
 IHidBus usb = !simulate && OperatingSystem.IsWindows() ? new WindowsHidBus() : new NoHidBus();
 builder.Services.AddSingleton(store);
@@ -98,7 +103,9 @@ app.Use(async (ctx, next) =>
     await next();
 });
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// The window must always check for the current page: after an update a remembered copy would be the old app,
+// and with the service stopped it would look like a running app that shows nothing.
+app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
 
 var api = app.MapGroup("/api");
 api.MapGet("/state", (ControlEngine e) => { Viewers.Seen(); return e.State is { } s ? Results.Ok(s) : Results.StatusCode(503); });
@@ -224,7 +231,12 @@ api.MapPost("/monitor/reset", (ControlEngine e) => { e.ResetMinMax(); return Res
 api.MapPost("/calibrate/{fan}", (string fan, CalibrationJobs jobs) => jobs.Start(fan));
 api.MapGet("/calibrate", (CalibrationJobs jobs) => Results.Ok(jobs.All()));
 
-app.Run();
+try { app.Run(); }
+catch (Exception e)
+{
+    FileLogProvider.Write(logPath, "FATAL", "Startup", e.ToString());
+    throw;
+}
 
 bool FansThroughBoard() => store.Current.Devices.LianLi is { Enabled: true, LightsThroughMotherboard: true };
 

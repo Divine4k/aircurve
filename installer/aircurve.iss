@@ -159,7 +159,10 @@ begin
     Sc('create ' + ServiceName + ' ' + Bin + ' start= auto DisplayName= "Aircurve fan control"');
   Sc('description ' + ServiceName + ' "Controls fan speeds and lighting, and monitors temperatures."');
   { If the service ever crashes, Windows starts it again after 5 seconds. }
-  Sc('failure ' + ServiceName + ' reset= 86400 actions= restart/5000/restart/5000/restart/5000');
+  Sc('failure ' + ServiceName + ' reset= 60 actions= restart/5000/restart/5000/restart/5000');
+  { Let the person at the PC start and stop the service without an administrator prompt, so that opening
+    Aircurve can bring a stopped service back by itself. Everything else stays with administrators. }
+  Sc('sdset ' + ServiceName + ' D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)');
   Sc('start ' + ServiceName);
 end;
 

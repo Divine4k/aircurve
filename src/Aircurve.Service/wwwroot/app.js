@@ -154,9 +154,13 @@ async function pollLoop() {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && tab === "lighting") startPreviews(); });
 
+let unreachable = false;
 async function poll() {
   try {
     state = await api.get("state");
+    // The service was not there when the window opened (or went away and came back): load what was missed.
+    if (!draft) { await Promise.all([loadConfig(), loadHardware()]); renderTabs(); render(); }
+    if (unreachable) { unreachable = false; $("alerts").replaceChildren(); render(); }
     for (const [k, v] of Object.entries(state.mixes)) {
       (trend[k] ||= []).push(v);
       if (trend[k].length > trendLength()) trend[k].shift();
@@ -166,7 +170,8 @@ async function poll() {
     if (tab === "overview") renderOverview();
     else updateLive();
   } catch {
-    $("alerts").replaceChildren(h("div", { class: "alert hot" }, "Can't reach the Aircurve service. Is it running?"));
+    unreachable = true;
+    $("alerts").replaceChildren(h("div", { class: "alert hot" }, "Aircurve's fan service is not answering. Aircurve is trying to start it again; this page fills in by itself as soon as it is back."));
   }
 }
 

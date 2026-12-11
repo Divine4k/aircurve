@@ -64,7 +64,12 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
     /// <summary>Forgets the lowest and highest values seen (the monitor's "reset min/max").</summary>
     public void ResetMinMax() { lock (_gate) _minMax.Clear(); }
-    public EngineState? State { get { lock (_gate) return _state; } }
+    // Read without the lock: the dashboard must still get an answer while a slow piece of hardware holds a tick up.
+    public EngineState? State => Volatile.Read(ref _state);
+
+    /// <summary>When the last control tick finished. A watchdog uses it to notice a tick that never returns.</summary>
+    public long LastTickDoneAt => Interlocked.Read(ref _lastTickDoneAt);
+    private long _lastTickDoneAt;
 
     public string? ManualProfile
     {
@@ -124,6 +129,7 @@ public sealed class ControlEngine(IHardware hardware, ILighting? lighting, IProc
 
             var lights = DriveLights(cfg, profile, now, warnings);
 
+            Interlocked.Exchange(ref _lastTickDoneAt, Environment.TickCount64);
             _state = new EngineState(now, profileName, _manualProfile, _emergency, WithMinMax(hardware.Sensors), mixes,
                 fanStates, lighting?.Connected ?? false, lights, warnings, profileReason);
         }
